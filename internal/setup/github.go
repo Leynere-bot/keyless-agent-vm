@@ -5,6 +5,7 @@ import (
 	_ "embed" // the script
 	"errors"
 	"fmt"
+	"io/fs"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -36,6 +37,9 @@ type Tokens interface {
 
 const soon = 7 * 24 * time.Hour // before the end of a token, for its owner to make another one
 
+// again is how often what failed for another reason than the token is tried again, while its owner is waited for.
+var again = 30 * time.Second
+
 // revoking is how long destroy waits for its owner to revoke each token.
 var revoking = 15 * time.Minute
 
@@ -57,24 +61,47 @@ func (s *Setup) GitHub(ctx context.Context, vm string, c *config.Sandbox) error 
 	if held == nil {
 		held = &github.Identity{}
 	}
+	fresh := held.Token() == "" // no token to go on with later: whatever fails, its owner is waited for, and the one given is not lost
 	from := s.handOver(vm)
+	var next time.Time
+	told := ""
 	for first := true; ; first = false {
 		given, err := s.takeToken(vm, from, held)
 		if err != nil {
 			return err
 		}
-		if first || given {
-			done, why, err := s.tryTokens(ctx, vm, held, c.Identities.GitHub)
+		if first || given || !next.IsZero() && time.Now().After(next) {
+			t, err := s.tryTokens(ctx, vm, held, c.Identities.GitHub)
 			if err != nil {
 				return fmt.Errorf("the GitHub identity: %w", err)
 			}
-			if done {
-				s.sayToken(held, why, from.path)
+			if t.done {
+				s.sayToken(held, t, from.path)
 				return nil
 			}
-			s.Say(why + fmt.Sprintf("This sandbox needs a GitHub token. In the browser of your own account, signed in to GitHub as the bot, open\n\n"+
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
+			if t.failed != nil && !fresh {
+				s.Say(t.why)
+				return fmt.Errorf("the GitHub identity: %w", t.failed)
+			}
+			// A proxy that runs since before still adds the token that was in use.
+			if err := s.Close(ctx, vm); err != nil {
+				return err
+			}
+			fresh, next = true, time.Time{}
+			text := fmt.Sprintf("This sandbox needs a GitHub token, and has no network until then. In the browser of your own account, signed in to GitHub as the bot, open\n\n"+
 				"https://github.com/settings/tokens/new?description=%s&scopes=%s\n\n"+
-				"Leave %s alone ticked, choose when it expires, then save the token alone in %s. It is read, then deleted from there.", url.QueryEscape(short(vm)), github.Scope, github.Scope, from.path))
+				"Leave %s alone ticked, choose when it expires, then save the token alone in %s. It is read, then deleted from there.", url.QueryEscape(short(vm)), github.Scope, github.Scope, from.path)
+			if t.failed != nil {
+				next = time.Now().Add(again)
+				text = fmt.Sprintf("It is tried again every %v, or as soon as another token is in %s. If the config is what is wrong, stop this command.", again, from.path)
+			}
+			if text = t.why + text; first || given || text != told {
+				s.Say(text)
+				told = text
+			}
 		}
 		if err := pause(ctx); err != nil {
 			return err
@@ -119,17 +146,21 @@ func (s *Setup) handOver(vm string) *tokenFile {
 // takeToken takes the token that its owner handed over, if there is one. It is held before its file goes, and before it is
 // tried: destroy has them all revoked, one that is of no use too.
 func (s *Setup) takeToken(vm string, from *tokenFile, held *github.Identity) (bool, error) {
-	read := ""
+	read, opened := "", false
 	token, ok, err := handedOver(from.path, func(text string) (string, bool) {
-		read = text
+		read, opened = text, true
 		return github.ReadToken(text)
 	})
 	if err != nil {
 		return false, err
 	}
 	if !ok {
+		what := " does not hold a GitHub token alone: save the token there, and nothing else"
+		if _, err := os.Lstat(from.path); !opened && !errors.Is(err, fs.ErrNotExist) {
+			read, what = "closed", " cannot be read by this account: delete it, then save the token in a new file there. One that is moved there keeps its access rules"
+		}
 		if strings.TrimSpace(read) != "" && read == from.odd && !from.said {
-			s.Say(from.path + " does not hold a GitHub token alone: save the token there, and nothing else")
+			s.Say(from.path + what)
 			from.said = true
 		}
 		from.odd = read
@@ -142,12 +173,18 @@ func (s *Setup) takeToken(vm string, from *tokenFile, held *github.Identity) (bo
 	return true, os.Remove(from.path)
 }
 
-// tryTokens finds one that works and that fits, the last one first. It says why those before it in this order do not, and
-// forgets those that GitHub refuses.
-func (s *Setup) tryTokens(ctx context.Context, vm string, held *github.Identity, want *config.GitHub) (done bool, why string, err error) {
-	var failed error
+// tried is what came of a look at the tokens that are held.
+type tried struct {
+	done   bool   // one works and fits
+	why    string // those looked at before it do not
+	failed error  // what kept some from being looked at whole
+	later  int    // how many
+}
+
+// tryTokens finds one that works and that fits, the last one first, and forgets those that GitHub refuses.
+func (s *Setup) tryTokens(ctx context.Context, vm string, held *github.Identity, want *config.GitHub) (t tried, err error) {
 	for _, token := range slices.Backward(slices.Clone(held.Tokens)) {
-		if done {
+		if t.done {
 			if gone, err := github.Revoked(ctx, s.Client, token); err == nil && gone {
 				held.Drop(token)
 			}
@@ -157,36 +194,40 @@ func (s *Setup) tryTokens(ctx context.Context, vm string, held *github.Identity,
 		var unfit *github.UnfitError
 		switch {
 		case errors.As(err, &unfit):
-			why += "A GitHub token of this sandbox is not one for it: " + unfit.Error() + ". Revoke it.\n\n"
+			t.why += "A GitHub token of this sandbox is not one for it: " + unfit.Error() + ". Revoke it.\n\n"
 			if held.InUse == token {
 				held.InUse = ""
 			}
 		case errors.Is(err, github.ErrRefused):
-			why += "GitHub refuses a token of this sandbox: it was revoked, or its time is over.\n\n"
+			t.why += "GitHub refuses a token of this sandbox: it was revoked, or its time is over.\n\n"
 			held.Drop(token)
 		case err != nil: // one before it can be of another account, and work
-			failed = errors.Join(failed, err)
-			why += "A GitHub token of this sandbox is not used: " + err.Error() + "\n\n"
+			t.failed = errors.Join(t.failed, err)
+			t.later++
+			t.why += "A GitHub token of this sandbox could not be checked, and is kept: " + err.Error() + "\n\n"
 		default:
 			now.Tokens = held.Tokens
-			*held, done = *now, true
+			*held, t.done = *now, true
 		}
 		if err := s.Tokens.KeepGitHub(vm, held); err != nil {
-			return false, "", err
+			return t, err
 		}
 	}
-	if done {
-		return true, why, s.Tokens.KeepGitHub(vm, held)
+	if t.done {
+		return t, s.Tokens.KeepGitHub(vm, held)
 	}
-	return false, why, failed
+	return t, nil
 }
 
-func (s *Setup) sayToken(held *github.Identity, why, path string) {
-	text := fmt.Sprintf("%sGitHub: %s, with a token that ends on %s", why, held.Bot, held.Expires.Local().Format("2006-01-02"))
+func (s *Setup) sayToken(held *github.Identity, t tried, path string) {
+	text := fmt.Sprintf("%sGitHub: %s, with a token that ends on %s", t.why, held.Bot, held.Expires.Local().Format("2006-01-02"))
 	if time.Until(held.Expires) < soon {
 		text += fmt.Sprintf(". To replace it, make another one, save it alone in %s, and run start again", path)
 	}
-	if others := len(held.Tokens) - 1; others > 0 {
+	if t.later > 0 {
+		text += ". Run start again to try the one that could not be checked"
+	}
+	if others := len(held.Tokens) - 1 - t.later; others > 0 {
 		text += fmt.Sprintf(". %d more of this sandbox still work: revoke them on https://github.com/settings/tokens", others)
 	}
 	s.Say(text)
@@ -196,8 +237,7 @@ func (s *Setup) sayToken(held *github.Identity, why, path string) {
 func (s *Setup) Revoke(ctx context.Context, vm string) error {
 	held, err := s.Tokens.GitHub(vm)
 	if errors.Is(err, vault.ErrNone) {
-		s.Say("What this sandbox held is gone. If it had a GitHub token, check that none named " + short(vm) + " is left on https://github.com/settings/tokens")
-		return nil
+		return fmt.Errorf("what this sandbox held cannot be read any more: check that no token named %s is left on https://github.com/settings/tokens, nor in %s, then destroy with --force", short(vm), s.handOver(vm).path)
 	}
 	if err != nil {
 		return err
@@ -207,17 +247,21 @@ func (s *Setup) Revoke(ctx context.Context, vm string) error {
 	}
 	// One that was never tried counts too.
 	from := s.handOver(vm)
-	if _, err := s.takeToken(vm, from, held); err != nil {
+	given, err := s.takeToken(vm, from, held)
+	if err != nil {
 		return err
 	}
+	if given {
+		s.Say("The token in " + from.path + " counts as this sandbox's, and is to be revoked too. For a new sandbox, wait until create asks for one")
+	}
 	if strings.TrimSpace(from.odd) != "" {
-		return fmt.Errorf("%s holds something else than a GitHub token alone: revoke the token that may be in it, delete the file, then go on", from.path)
+		return fmt.Errorf("%s cannot be read, or holds something else than a GitHub token alone: revoke the token that may be in it, delete the file, then go on", from.path)
 	}
 	if err := s.dropRefused(ctx, vm, held); err != nil {
 		return err
 	}
 	for len(held.Tokens) > 0 {
-		s.Say(fmt.Sprintf("Revoke the GitHub tokens named %s, signed in to GitHub as the bot: https://github.com/settings/tokens\n%d left. This goes on once GitHub refuses them.", short(vm), len(held.Tokens)))
+		s.Say(fmt.Sprintf("Revoke the GitHub tokens named %s, signed in to GitHub as the bot: https://github.com/settings/tokens\n%d left. This goes on once GitHub refuses them, and stops after %v without a change: destroy can be run again.", short(vm), len(held.Tokens), revoking))
 		if err := s.nextRefused(ctx, vm, held); err != nil {
 			return err
 		}

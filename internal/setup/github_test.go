@@ -93,15 +93,17 @@ type hubLab struct {
 	*Setup
 	*site
 	*kept
-	said []string
-	file string
-	c    *config.Sandbox
+	said   []string
+	closed int // how many times the proxy was stopped
+	file   string
+	c      *config.Sandbox
 }
 
 func newHub(t *testing.T) *hubLab {
 	t.Helper()
 	l := &hubLab{site: &site{takes: map[string]string{token("a"): github.Scope, token("b"): github.Scope, token("w"): "public_repo, workflow"}, ends: time.Now().Add(30 * 24 * time.Hour)}, kept: &kept{}}
 	l.Setup = made(&fake{})
+	l.Close = func(context.Context, string) error { l.closed++; return nil }
 	l.Handover, l.Tokens, l.Client = t.TempDir(), l.kept, &http.Client{Transport: l.site}
 	l.Say = func(text string) { l.said = append(l.said, text) }
 	l.file = filepath.Join(l.Handover, "github-dev.txt")
@@ -248,9 +250,23 @@ func TestGitHub(t *testing.T) {
 	// In use, then it opens more than it did, and nothing else is there: the proxy must not add it, whatever comes next.
 	l.takes[token("a")] = "repo"
 	ctx, end := context.WithCancel(t.Context())
-	l.Say = func(string) { end() }
+	if l.closed = 0; l.i.InUse != token("a") {
+		t.Error("not in use")
+	}
+	l.Say = func(string) {
+		if l.closed == 0 {
+			t.Error("its owner is asked while the proxy still adds it")
+		}
+		end()
+	}
 	if err := l.GitHub(ctx, "kav-dev-0a1b2c3d", l.c); !errors.Is(err, context.Canceled) || l.i.InUse != "" {
 		t.Errorf("%v, in use: %v", err, l.i.InUse != "")
+	}
+	l.i.InUse = token("a")
+	l.Close = func(context.Context, string) error { return errors.New("it runs on") }
+	l.Say = func(string) { t.Error("asked all the same") }
+	if err := l.hub(t); err == nil || !strings.Contains(err.Error(), "it runs on") {
+		t.Error(err)
 	}
 }
 
@@ -295,18 +311,50 @@ func TestForget(t *testing.T) {
 }
 
 func TestGitHubFails(t *testing.T) {
+	defer func(before time.Duration) { again = before }(again)
+	again = time.Millisecond
+	// At create, the token that was given is not lost: it is tried until GitHub answers, and its owner is told once.
 	l := newHub(t)
-	l.down = true
+	l.fails.Store(5)
 	l.give(t, token("a"))
-	if err := l.hub(t); err == nil || !strings.Contains(err.Error(), "GitHub") {
-		t.Error(err)
+	if err := l.hub(t); err != nil || len(l.said) != 2 || !strings.Contains(l.said[0], "502") || !strings.Contains(l.said[0], "tried again") {
+		t.Errorf("%v, %q", err, l.said)
 	}
 	l.gone(t)
-	l.holds(t, token("a")) // the next start tries it, and destroy has it revoked
-	l.down = false
-	if err := l.hub(t); err != nil {
-		t.Error(err)
+	l.holds(t, token("a"))
+
+	// Later, start fails, and says all that it found.
+	l.said = nil
+	l.takes[token("o")] = github.Scope
+	delete(l.takes, token("a"))
+	l.i.Tokens = []string{token("o"), token("w")}
+	if err := l.hub(t); err == nil || !strings.Contains(err.Error(), "the-other") || len(l.said) != 1 || !strings.Contains(l.said[0], "Revoke it") {
+		t.Errorf("%v, %q", err, l.said)
 	}
+	l.holds(t, token("o"), token("w"))
+
+	// Its owner is asked for another one, and that one meets an error: it is tried again too.
+	l = newHub(t)
+	l.i = &github.Identity{Tokens: []string{token("w")}, InUse: token("w")}
+	l.Say = func(text string) {
+		if l.said = append(l.said, text); len(l.said) == 1 {
+			l.fails.Store(1)
+			l.give(t, token("a"))
+		}
+	}
+	if err := l.hub(t); err != nil || l.i.InUse != token("a") {
+		t.Errorf("%v, %q", err, l.said)
+	}
+
+	// The new one meets an error, and the one before it works: nobody is told to revoke the new one.
+	l = newHub(t)
+	l.i = &github.Identity{Tokens: []string{token("a")}, InUse: token("a")}
+	l.give(t, token("b"))
+	l.fails.Store(1)
+	if err := l.hub(t); err != nil || len(l.said) != 1 || strings.Contains(l.said[0], "evoke") || !strings.Contains(l.said[0], "start again") || l.i.InUse != token("a") {
+		t.Errorf("%v, %q", err, l.said)
+	}
+	l.holds(t, token("a"), token("b"))
 
 	l = newHub(t)
 	l.fail = true
@@ -331,6 +379,28 @@ func TestGitHubFails(t *testing.T) {
 	}
 }
 
+// A file that is there and that nothing can be read from may hold a token.
+func TestClosedFile(t *testing.T) {
+	l := newHub(t)
+	if err := os.Mkdir(l.file, 0o700); err != nil { // stands for one whose access rules refuse this account
+		t.Fatal(err)
+	}
+	if err := l.Revoke(t.Context(), "kav-dev-0a1b2c3d"); err == nil || !strings.Contains(err.Error(), l.file) {
+		t.Errorf("destroy goes on: %v", err)
+	}
+	l.Say = func(text string) {
+		if l.said = append(l.said, text); len(l.said) == 2 {
+			if err := os.Remove(l.file); err != nil {
+				t.Error(err)
+			}
+			l.give(t, token("a"))
+		}
+	}
+	if err := l.hub(t); err != nil || len(l.said) != 3 || !strings.Contains(l.said[1], "cannot be read") {
+		t.Errorf("%v, %q", err, l.said)
+	}
+}
+
 func TestRevoke(t *testing.T) {
 	const vm = "kav-dev-0a1b2c3d"
 	l := newHub(t)
@@ -340,6 +410,9 @@ func TestRevoke(t *testing.T) {
 	l.i = &github.Identity{Tokens: []string{token("a"), token("w"), token("x")}, InUse: token("a")}
 	l.give(t, token("b")) // never tried
 	l.Say = func(text string) {
+		if strings.Contains(text, "is to be revoked too") {
+			return
+		}
 		l.said = append(l.said, text)
 		l.fails.Store(2)
 		time.AfterFunc(10*time.Millisecond, func() { // its owner revokes them in no order
@@ -382,7 +455,7 @@ func TestRevoke(t *testing.T) {
 	}
 	l.holds(t, token("a"))
 	l.lost, l.said = true, nil
-	if err := l.Revoke(t.Context(), vm); err != nil || len(l.said) != 1 || !strings.Contains(l.said[0], "dev-0a1b2c3d") {
+	if err := l.Revoke(t.Context(), vm); err == nil || !strings.Contains(err.Error(), "dev-0a1b2c3d") || !strings.Contains(err.Error(), l.file) {
 		t.Errorf("its vault is gone: %v, %q", err, l.said)
 	}
 }

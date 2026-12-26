@@ -59,7 +59,7 @@ func (f *fake) SignIn(_ context.Context, _ string, code claudecode.Code, during 
 
 func made(f *fake) *Setup {
 	often = time.Millisecond
-	return &Setup{VMs: f, Logins: f, Say: func(string) {}, Authority: func(vm string) ([]byte, error) { return []byte("cert of " + vm + "\n"), nil }}
+	return &Setup{VMs: f, Logins: f, Close: func(context.Context, string) error { return nil }, Say: func(string) {}, Authority: func(vm string) ([]byte, error) { return []byte("cert of " + vm + "\n"), nil }}
 }
 
 func TestPrepare(t *testing.T) {

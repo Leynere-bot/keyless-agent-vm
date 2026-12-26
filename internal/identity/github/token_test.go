@@ -185,6 +185,7 @@ func TestReadToken(t *testing.T) {
 	fine := "github" + "_pat_" + strings.Repeat("x", 80)
 	for text, want := range map[string]string{
 		works: works, "\ufeff" + works + "\r\n": works, fine + "\n": fine,
+		"\xff\xfe" + strings.Join(strings.Split(works+"\r\n", ""), "\x00") + "\x00": works, // as PowerShell writes it
 		"": "", works[:20]: "", fine[:20]: "", works + "\n" + works: "", "my token: " + works: "", fine + " x": "",
 	} {
 		if got, ok := ReadToken(text); ok != (want != "") || ok && got != want {
@@ -202,6 +203,18 @@ func TestReadToken(t *testing.T) {
 	i.Drop("new")
 	if i.Token() != "" || len(i.Tokens) != 1 {
 		t.Errorf("%+v", i)
+	}
+}
+
+// Of several tokens, the proxy adds the one in use.
+func TestInUse(t *testing.T) {
+	i := &Identity{Tokens: []string{"old", "new", "wide"}, InUse: "new", Bot: "the-bot", Upstreams: []Repo{{"owner/project", "R_up"}}, Forks: []Repo{{"the-bot/project", "R_fork"}}}
+	rules, err := i.Access("bot/dev-a1/", nil, []string{"owner/project"}).Rules()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r, _, err := ask(t, rules, "GET", api+"/repos/owner/project", ""); err != nil || r.Header.Get("Authorization") != "Bearer new" {
+		t.Errorf("%v, %q", err, r.Header.Get("Authorization"))
 	}
 }
 

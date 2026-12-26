@@ -30,7 +30,8 @@ const usage = `usage:
   keyless-agent-vm start <name>              with its config as it is now, but its resources: rebuild changes those
   keyless-agent-vm resume <name>             open its network again, after a forbidden value closed it
   keyless-agent-vm rebuild [--force] <name>  destroy, then create
-  keyless-agent-vm destroy [--force] <name>  --force: even with unpushed work, or without its transcripts
+  keyless-agent-vm destroy [--force] <name>  it waits until its GitHub tokens are revoked
+                                             --force: even with unpushed work, without its transcripts, or with a login that still works
   keyless-agent-vm check <file>...           check sandbox configs (<name>.yaml) and the CLI's settings (settings.yaml)
   keyless-agent-vm version
 

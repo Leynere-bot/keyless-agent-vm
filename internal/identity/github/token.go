@@ -57,9 +57,12 @@ func unfit(format string, args ...any) error { return &UnfitError{fmt.Sprintf(fo
 
 var classic = regexp.MustCompile(`^ghp_[A-Za-z0-9]{36,250}$`)
 
+// marks are what Windows' tools add around a text: in UTF-16, one byte in two is zero.
+var marks = strings.NewReplacer("\x00", "", "\xff\xfe", "", "\xfe\xff", "", "\ufeff", "")
+
 // ReadToken finds the token in what its owner hands over. A text that looks like no login of GitHub's at all is no token yet.
 func ReadToken(text string) (string, bool) {
-	text = strings.TrimSpace(strings.TrimPrefix(text, "\ufeff"))
+	text = strings.TrimSpace(marks.Replace(text))
 	return text, classic.MatchString(text) || strings.HasPrefix(text, "github_pat_") && len(text) > 60 && !strings.ContainsAny(text, " \t\r\n")
 }
 

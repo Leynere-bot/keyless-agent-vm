@@ -1279,11 +1279,11 @@ func TestIdentities(t *testing.T) {
 		t.Fatal(err)
 	}
 	hub := "identities: {github: {account: bot, repos: [], upstreams: [owner/project]}}\n"
-	l.Identities = func(_ context.Context, vm string, c *config.Sandbox) error {
+	l.Identities = func(_ context.Context, _ string, c *config.Sandbox) error {
 		if c == nil {
 			return l.call("forget")
 		}
-		if !l.proxies[vm] && c.Identities.GitHub != nil {
+		if c.Identities.GitHub != nil {
 			if f, err := os.ReadFile(filepath.Join(l.Dir, "dev.json")); err != nil || !strings.Contains(string(f), GitHubKind) {
 				t.Errorf("a token that is not written down: %v %s", err, f)
 			}
@@ -1324,6 +1324,10 @@ func TestIdentities(t *testing.T) {
 	}
 	if err := l.Destroy(ctx, "dev", true); err != nil || len(l.vms)+len(l.proxies) != 0 || !strings.Contains(strings.Join(l.warned, " "), "github.com/settings/tokens") {
 		t.Errorf("%v, %v, %q", err, l.vms, l.warned)
+	}
+	l.fail, l.calls = "", nil // at create too, it is written down before it is asked for
+	if err := l.Manager.Create(ctx, "dev"); err != nil || !before() {
+		t.Errorf("%v, %q", err, l.calls)
 	}
 }
 

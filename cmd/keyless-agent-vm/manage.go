@@ -104,7 +104,7 @@ func manager() (*sandbox.Manager, error) {
 	}
 	say := func(text string) { fmt.Fprintln(os.Stderr, text) }
 	inside := &setup.Setup{
-		VMs: r, Logins: g, Tokens: g, Client: &http.Client{}, Say: say, Quarantine: s.Folders.Quarantine, Handover: s.Folders.Handover,
+		VMs: r, Logins: g, Tokens: g, Client: &http.Client{}, Close: g.Stop, Say: say, Quarantine: s.Folders.Quarantine, Handover: s.Folders.Handover,
 		Authority: func(vm string) ([]byte, error) {
 			w, err := g.Way(vm)
 			return w.Cert, err

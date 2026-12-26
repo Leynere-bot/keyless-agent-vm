@@ -38,8 +38,9 @@ type Setup struct {
 	VMs       VMs
 	Logins    Logins
 	Tokens    Tokens
-	Client    *http.Client                    // to GitHub, from my machine
-	Authority func(vm string) ([]byte, error) // the certificate that the VM trusts
+	Client    *http.Client                               // to GitHub, from my machine
+	Authority func(vm string) ([]byte, error)            // the certificate that the VM trusts
+	Close     func(ctx context.Context, vm string) error // stops the proxy, and with it all of the VM's network
 	Say       func(string)
 	Typed     io.Reader // the terminal of whoever runs the CLI, if there is one
 
