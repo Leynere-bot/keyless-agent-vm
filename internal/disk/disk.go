@@ -8,9 +8,13 @@ import (
 
 // Retry tries again for a while what fails because another program has the file open. Windows then refuses to replace or
 // delete it, and an antivirus or another command only holds it for an instant.
-func Retry(do func() error) error {
+func Retry(do func() error) error { return RetryFor(time.Second, do) }
+
+// RetryFor is Retry for a program that holds the file for longer.
+func RetryFor(limit time.Duration, do func() error) error {
+	last := time.Now().Add(limit)
 	err := do()
-	for wait := time.Millisecond; busy(err) && wait < time.Second; wait *= 2 {
+	for wait := time.Millisecond; busy(err) && time.Now().Before(last); wait = min(2*wait, 250*time.Millisecond) {
 		time.Sleep(wait)
 		err = do()
 	}
