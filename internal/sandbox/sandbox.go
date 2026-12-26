@@ -147,7 +147,7 @@ func (m *Manager) abandon(ctx context.Context, vm string) error {
 			err = fmt.Errorf("the VM may still run: %w", err)
 		}
 	}
-	return errors.Join(err, m.Proxy.Stop(ctx, vm))
+	return errors.Join(err, m.shut(ctx, vm))
 }
 
 // audit sets a VM up, and stops one that is not as closed as it was made, or whose traffic does not come through its proxy.
@@ -186,7 +186,14 @@ func (m *Manager) test(ctx context.Context, vm string) error {
 func (m *Manager) halt(ctx context.Context, vm string) error {
 	ctx, end := context.WithTimeout(ctx, m.Patience.Stop)
 	defer end()
-	return errors.Join(m.Runtime.Stop(ctx, vm), m.Proxy.Stop(ctx, vm))
+	return errors.Join(m.Runtime.Stop(ctx, vm), m.shut(ctx, vm))
+}
+
+// shut stops a proxy, in a time of its own: a VM that never stops, or a command that is interrupted, must not leave it open.
+func (m *Manager) shut(ctx context.Context, vm string) error {
+	ctx, end := context.WithTimeout(context.WithoutCancel(ctx), m.Patience.Stop)
+	defer end()
+	return m.Proxy.Stop(ctx, vm)
 }
 
 // config reads a sandbox's config, from the configs folder only, and has the runtime agree to it.
@@ -289,7 +296,7 @@ func (m *Manager) Stop(ctx context.Context, name string) error {
 	if err != nil { // a full disk, for instance, is no reason to let it run
 		err = fmt.Errorf("the stop was not recorded, so a destroy could miss new work: run stop %s again first: %w", name, err)
 	}
-	return errors.Join(err, m.Runtime.Stop(ctx, f.VM()), m.Proxy.Stop(ctx, f.VM()))
+	return errors.Join(err, m.Runtime.Stop(ctx, f.VM()), m.shut(ctx, f.VM()))
 }
 
 // open gives a sandbox whose create went to its end.

@@ -975,6 +975,19 @@ func TestLogout(t *testing.T) {
 	}
 }
 
+// A proxy that answers no more can take a moment to end, with its files open: Windows deletes none of them until then.
+func TestDeleteWhileItEnds(t *testing.T) {
+	g := made(t)
+	f, err := openCrash(filepath.Join(g.Dir, vm+crashSuffix))
+	if err != nil {
+		t.Fatal(err)
+	}
+	time.AfterFunc(2500*time.Millisecond, func() { _ = f.Close() })
+	if err := g.Delete(t.Context(), vm); err != nil {
+		t.Error(err)
+	}
+}
+
 func TestRules(t *testing.T) {
 	c := func(f func(*config.Sandbox)) *config.Sandbox {
 		s := &config.Sandbox{Agents: config.Agents{ClaudeCode: &config.ClaudeCode{}}}

@@ -700,6 +700,34 @@ func TestHangingRuntime(t *testing.T) {
 	}
 }
 
+// A VM that never stops does not keep its proxy open.
+func TestProxyStopsAlone(t *testing.T) {
+	l, ctx := newLab(t), t.Context()
+	if err := l.Manager.Create(ctx, "dev"); err != nil {
+		t.Fatal(err)
+	}
+	vm := filepath.Base(l.home(t))
+	l.hanging, l.Patience.Stop = "stop", 20*time.Millisecond
+	short, cancel := context.WithTimeout(ctx, 20*time.Millisecond)
+	defer cancel()
+	if err := l.Manager.Stop(short, "dev"); err == nil || l.proxies[vm] {
+		t.Errorf("a stop that is interrupted: %v, the proxy runs: %v", err, l.proxies[vm])
+	}
+	l.fail = "proxy test"
+	if err := l.Manager.Start(ctx, "dev"); err == nil || l.proxies[vm] {
+		t.Errorf("a self-test that fails: %v, the proxy runs: %v", err, l.proxies[vm])
+	}
+	l.config(t, "two", 2)
+	if err := l.Manager.Create(ctx, "two"); err == nil {
+		t.Error("made without its self-test")
+	}
+	for vm, runs := range l.proxies {
+		if runs {
+			t.Errorf("the proxy of %s runs", vm)
+		}
+	}
+}
+
 // A start cut short once the VM runs does not leave it running: nobody has checked it.
 func TestStartCutShort(t *testing.T) {
 	l, ctx := newLab(t), t.Context()

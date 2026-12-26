@@ -19,6 +19,7 @@ import (
 
 	"github.com/Leynere/keyless-agent-vm/internal/agent/claudecode"
 	"github.com/Leynere/keyless-agent-vm/internal/config"
+	"github.com/Leynere/keyless-agent-vm/internal/disk"
 	"github.com/Leynere/keyless-agent-vm/internal/proxy"
 	"github.com/Leynere/keyless-agent-vm/internal/vault"
 )
@@ -187,14 +188,23 @@ func (g *Gate) Delete(ctx context.Context, vm string) error {
 		g.between()
 	}
 	// Then the process of a start that was killed can still come: it is stopped here, or finds no vault and ends.
-	if err := errors.Join(vault.Delete(g.Dir, vm), g.Stop(ctx, vm)); err != nil {
+	if err := errors.Join(g.deleteFiles(vm), g.Stop(ctx, vm)); err != nil {
 		return err
 	}
-	err := vault.Delete(g.Dir, vm)
+	err := g.deleteFiles(vm)
 	if left := os.Remove(socket(g.Dir, vm)); left != nil && !errors.Is(left, fs.ErrNotExist) { // of a proxy that was killed
 		err = errors.Join(err, left)
 	}
 	return err
+}
+
+// leaving is how long a process may take to end once its socket is gone: finish gives its last answers 2 s, and a machine at
+// work needs more.
+const leaving = 10 * time.Second
+
+// deleteFiles waits for a process that is ending: Windows deletes no file that it still has open.
+func (g *Gate) deleteFiles(vm string) error {
+	return disk.RetryFor(leaving, func() error { return vault.Delete(g.Dir, vm) })
 }
 
 // Logout has the agent's login revoked, and forgets it once it is refused. The VM is stopped by then. One that was never
