@@ -1159,6 +1159,58 @@ func TestClosedByAForbiddenValue(t *testing.T) {
 	}
 }
 
+// A resume that does not go to its end leaves no sandbox open that nobody has tested.
+func TestResumeCutShort(t *testing.T) {
+	for name, cut := range map[string]func(*lab, context.Context) error{
+		"interrupted": func(l *lab, ctx context.Context) error {
+			l.hangs = true
+			short, cancel := context.WithTimeout(ctx, 20*time.Millisecond)
+			defer cancel()
+			return l.Resume(short, "dev")
+		},
+		"open, and it does not say so": func(l *lab, ctx context.Context) error {
+			l.fail = "proxy resume"
+			return l.Resume(ctx, "dev")
+		},
+		"not recorded": func(l *lab, ctx context.Context) error {
+			taken := filepath.Join(l.Dir, "dev.json.new")
+			l.onRun = func(string) {
+				if f, err := manifest.Look(l.Dir, "dev"); err != nil || f.Checked { // what a command that is killed here leaves
+					t.Errorf("open, and marked as checked before its self-test ends: %v", err)
+				}
+				if err := os.Mkdir(taken, 0o700); err != nil {
+					t.Error(err)
+				}
+			}
+			return errors.Join(l.Resume(ctx, "dev"), os.Remove(taken))
+		},
+	} {
+		l, ctx := newLab(t), t.Context()
+		if err := l.Manager.Create(ctx, "dev"); err != nil {
+			t.Fatal(err)
+		}
+		l.closed = true
+		if err := errors.Join(l.Manager.Stop(ctx, "dev"), l.Manager.Start(ctx, "dev"), l.Manager.Terminal(ctx, "dev")); err != nil {
+			t.Fatal(err)
+		}
+		vm := filepath.Base(l.home(t))
+		if err := cut(l, ctx); err == nil || l.closed {
+			t.Errorf("%s: %v, closed: %v", name, err, l.closed)
+		}
+		if l.vms[vm] != runtime.Stopped || l.proxies[vm] {
+			t.Errorf("%s: the VM is %s, its proxy runs: %v", name, l.vms[vm], l.proxies[vm])
+		}
+		l.hangs, l.fail, l.onRun = false, "", nil
+		l.vms[vm], l.proxies[vm] = runtime.Running, true // whatever starts it again
+		if err := l.Manager.Terminal(ctx, "dev"); err == nil || !strings.Contains(err.Error(), "self-test") {
+			t.Errorf("%s: a terminal opens: %v", name, err)
+		}
+		if err := errors.Join(l.Manager.Start(ctx, "dev"), l.Resume(ctx, "dev"), l.Manager.Terminal(ctx, "dev")); err != nil {
+			t.Errorf("%s: it cannot be used again: %v", name, err)
+		}
+	}
+}
+
 // Only the end of what runs in the terminal is its own: main says the others.
 func TestTerminalEnds(t *testing.T) {
 	l, ctx := newLab(t), t.Context()

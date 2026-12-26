@@ -381,14 +381,24 @@ func (m *Manager) Resume(ctx context.Context, name string) error {
 		return err
 	}
 	defer f.Close()
-	if err := m.Proxy.Resume(ctx, f.VM()); err != nil {
+	// Its network may have been closed since before its start, which then could not test it.
+	if err := clearMark(f, &f.Checked); err != nil { // if this command dies here, the VM may be open and nobody has tested it
 		return err
 	}
-	// It may have been stopped since before its start, which then could not test it.
-	if err := m.test(ctx, f.VM()); err != nil && ctx.Err() == nil {
-		return errors.Join(fmt.Errorf("the self-test failed, so the VM is stopped: %w", err), clearMark(f, &f.Checked), m.halt(context.WithoutCancel(ctx), f.VM()))
+	err = m.Proxy.Resume(ctx, f.VM())
+	if err == nil {
+		err = m.test(ctx, f.VM())
 	}
-	return ctx.Err()
+	if err == nil {
+		f.Checked = true
+		err = f.Save()
+	}
+	if err != nil {
+		// Also when the command was interrupted, or the proxy did not answer: it may be open all the same.
+		f.Checked = false
+		return errors.Join(fmt.Errorf("the network was not opened and tested as it should, so the VM is stopped: %w\nRun start %s", err, name), m.halt(context.WithoutCancel(ctx), f.VM()))
+	}
+	return nil
 }
 
 // Destroy deletes a sandbox and all that was made for it. Without force, it refuses while there is unpushed work, or if
