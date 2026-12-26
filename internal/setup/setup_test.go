@@ -154,25 +154,25 @@ func TestAgents(t *testing.T) {
 
 func TestInstructions(t *testing.T) {
 	c := &config.Sandbox{Name: "dev", Network: config.Network{Mode: "restricted", Write: []config.Write{{Host: "gitlab.com"}, {Host: "a.example", Any: true}}}}
-	got := string(instructions(c, []byte("my rules")))
+	got := string(instructions(c, []byte("my rules"), "", nil))
 	for _, want := range []string{"`dev`", "`gitlab.com`: `git fetch` only", "`a.example`: any write", "\n\nmy rules"} {
 		if !strings.Contains(got, want) {
 			t.Errorf("no %q in %s", want, got)
 		}
 	}
 	c.Network = config.Network{Mode: "open"}
-	if got := string(instructions(c, nil)); !strings.Contains(got, "network is open") || strings.Contains(got, "refused, except") {
+	if got := string(instructions(c, nil, "", nil)); !strings.Contains(got, "network is open") || strings.Contains(got, "refused, except") {
 		t.Error(got)
 	}
 	c.Agents.ClaudeCode = &config.ClaudeCode{}
 	c.Instructions = filepath.Join(t.TempDir(), "rules.md")
-	if _, err := Read(c); err == nil {
+	if _, err := Read(c, "", nil); err == nil {
 		t.Error("a file that is not there is accepted")
 	}
 	if err := os.WriteFile(c.Instructions, make([]byte, maxInstructions+1), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := Read(c); err == nil || !strings.Contains(err.Error(), "larger") {
+	if _, err := Read(c, "", nil); err == nil || !strings.Contains(err.Error(), "larger") {
 		t.Error(err)
 	}
 }

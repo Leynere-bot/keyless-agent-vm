@@ -1269,6 +1269,64 @@ func TestLogoutFails(t *testing.T) {
 	}
 }
 
+// The identities are written down, then held, before the proxy starts with them. destroy ends them while the proxy's secrets
+// are there.
+func TestIdentities(t *testing.T) {
+	l, ctx := newLab(t), t.Context()
+	path := filepath.Join(l.Settings.Folders.Configs, "dev.yaml")
+	b, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	hub := "identities: {github: {account: bot, repos: [], upstreams: [owner/project]}}\n"
+	l.Identities = func(_ context.Context, vm string, c *config.Sandbox) error {
+		if c == nil {
+			return l.call("forget")
+		}
+		if !l.proxies[vm] && c.Identities.GitHub != nil {
+			if f, err := os.ReadFile(filepath.Join(l.Dir, "dev.json")); err != nil || !strings.Contains(string(f), GitHubKind) {
+				t.Errorf("a token that is not written down: %v %s", err, f)
+			}
+		}
+		return l.call("identities")
+	}
+	l.Undo[GitHubKind] = func(_ context.Context, id string) error {
+		if _, ok := l.proxies[id]; !ok {
+			t.Error("revoked after the proxy's secrets are gone")
+		}
+		return l.call("revocation")
+	}
+	before := func() bool {
+		first := slices.Index(l.calls, "identities")
+		return first >= 0 && first < slices.Index(l.calls, "proxy start")
+	}
+	if err := l.Manager.Create(ctx, "dev"); err != nil || !before() {
+		t.Fatalf("%v, %q", err, l.calls)
+	}
+	l.calls = nil
+	write(t, path, string(b)+hub) // it joins later, and its owner is still waited for last
+	if err := l.Manager.Start(ctx, "dev"); err != nil || !before() {
+		t.Errorf("%v, %q", err, l.calls)
+	}
+	l.calls, l.fail = nil, "identities"
+	if err := l.Manager.Start(ctx, "dev"); err == nil || slices.Contains(l.calls, "proxy start") || l.vms[filepath.Base(l.home(t))] != runtime.Stopped {
+		t.Errorf("starts without its identities: %v, %q", err, l.calls)
+	}
+	l.fail, l.calls = "", nil
+	l.archive = pack(t, "a.jsonl", tar.TypeReg)
+	if err := l.Manager.Start(ctx, "dev"); err != nil {
+		t.Fatal(err)
+	}
+	l.fail, l.calls = "revocation", nil
+	logout, revocation := func() int { return slices.Index(l.calls, "logout") }, func() int { return slices.Index(l.calls, "revocation") }
+	if err := l.Destroy(ctx, "dev", false); err == nil || len(l.vms) != 1 || slices.Contains(l.calls, "identities") || logout() < 0 || logout() > revocation() || !slices.Contains(l.calls, "forget") {
+		t.Errorf("a token that still works: %v, %v, %q", err, l.vms, l.calls)
+	}
+	if err := l.Destroy(ctx, "dev", true); err != nil || len(l.vms)+len(l.proxies) != 0 || !strings.Contains(strings.Join(l.warned, " "), "github.com/settings/tokens") {
+		t.Errorf("%v, %v, %q", err, l.vms, l.warned)
+	}
+}
+
 // The agents start last, only in a VM that passed its self-test, and not once a forbidden value closed it.
 func TestAgentsStart(t *testing.T) {
 	l, ctx := newLab(t), t.Context()

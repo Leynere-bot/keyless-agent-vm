@@ -20,6 +20,7 @@ import (
 	"github.com/Leynere/keyless-agent-vm/internal/agent/claudecode"
 	"github.com/Leynere/keyless-agent-vm/internal/config"
 	"github.com/Leynere/keyless-agent-vm/internal/disk"
+	"github.com/Leynere/keyless-agent-vm/internal/identity/github"
 	"github.com/Leynere/keyless-agent-vm/internal/proxy"
 	"github.com/Leynere/keyless-agent-vm/internal/vault"
 )
@@ -229,6 +230,28 @@ func (g *Gate) Logout(ctx context.Context, vm string, client *http.Client) error
 		return err
 	}
 	return l.Logout(ctx)
+}
+
+// GitHub gives the GitHub identity that is held for a VM, or nil. Its error is vault.ErrNone when the vault is gone.
+func (g *Gate) GitHub(vm string) (*github.Identity, error) {
+	v, err := vault.Open(g.Dir, vm)
+	if err != nil {
+		return nil, err
+	}
+	return identity(v)
+}
+
+// KeepGitHub replaces it. The proxy reads it when it starts.
+func (g *Gate) KeepGitHub(vm string, i *github.Identity) error {
+	v, err := vault.Open(g.Dir, vm)
+	if err != nil {
+		return err
+	}
+	b, err := json.Marshal(i)
+	if err != nil {
+		return errors.New("the GitHub identity cannot be kept") // the cause could quote it
+	}
+	return v.Put(githubSecret, b)
 }
 
 // Logs gives the files of a proxy's log, the older first, then the one of its crashes if it had any.

@@ -14,6 +14,7 @@ import (
 	"io/fs"
 	"log"
 	"log/slog"
+	"maps"
 	"net"
 	"net/http"
 	"net/netip"
@@ -30,6 +31,7 @@ import (
 	"github.com/Leynere/keyless-agent-vm/internal/agent/claudecode"
 	"github.com/Leynere/keyless-agent-vm/internal/config"
 	"github.com/Leynere/keyless-agent-vm/internal/disk"
+	"github.com/Leynere/keyless-agent-vm/internal/identity/github"
 	"github.com/Leynere/keyless-agent-vm/internal/proxy"
 	"github.com/Leynere/keyless-agent-vm/internal/values"
 	"github.com/Leynere/keyless-agent-vm/internal/vault"
@@ -45,6 +47,7 @@ const (
 	proxySecret  = "proxy"
 	configSecret = "config" // no secret, but what the proxy obeys
 	claudeSecret = "claude"
+	githubSecret = "github"
 )
 
 type own struct {
@@ -66,6 +69,22 @@ func load(v *vault.Vault) (*own, error) {
 	return o, nil
 }
 
+// identity gives what the vault holds of the sandbox's GitHub identity, or nil.
+func identity(v *vault.Vault) (*github.Identity, error) {
+	b, err := (vault.Store{Vault: v, Secret: githubSecret}).Load()
+	if err != nil || b == nil {
+		return nil, err
+	}
+	i := &github.Identity{}
+	if json.Unmarshal(b, i) != nil { // the cause could quote it
+		return nil, errors.New("what the vault holds for GitHub cannot be read")
+	}
+	return i, nil
+}
+
+// Branches is what the names of a VM's branches on GitHub start with. Another VM of the same name has others.
+func Branches(vm string) string { return "bot/" + strings.TrimPrefix(vm, "kav-") + "/" }
+
 // orders are the parts of a sandbox's config that its proxy obeys. They are kept with its secrets, as they were when the CLI
 // last accepted them: destroy needs the proxy, and the file can have changed since, or be gone.
 type orders struct {
@@ -77,13 +96,17 @@ type orders struct {
 func ordersOf(c *config.Sandbox) orders { return orders{c.Agents, c.Network, c.Identities} }
 
 // rules are those of the config's hosts. An entry of network.write cannot loosen those of an identity or an agent.
-func rules(c orders, claude *claudecode.Login) (map[string]*proxy.Rule, error) {
+func rules(c orders, claude *claudecode.Login, hub *github.Access) (map[string]*proxy.Rule, error) {
 	all := map[string]*proxy.Rule{}
-	if c.Identities.GitHub != nil {
-		return nil, errors.New("identities.github: not supported yet") // its token comes with F3 (docs/plan.md)
-	}
 	if claude != nil {
 		all = claude.Rules()
+	}
+	if hub != nil {
+		its, err := hub.Rules()
+		if err != nil {
+			return nil, fmt.Errorf("identities.github: %w", err)
+		}
+		maps.Copy(all, its)
 	}
 	for i, w := range c.Network.Write {
 		if all[w.Host] != nil {
@@ -103,7 +126,11 @@ func Check(c *config.Sandbox) error {
 	if c.Agents.ClaudeCode != nil {
 		claude = &claudecode.Login{}
 	}
-	_, err := rules(ordersOf(c), claude)
+	var hub *github.Access
+	if g := c.Identities.GitHub; g != nil {
+		hub = github.Planned(g.Repos, g.Upstreams)
+	}
+	_, err := rules(ordersOf(c), claude, hub)
 	return err
 }
 
@@ -152,7 +179,15 @@ func (s *Server) Serve(ctx context.Context, ready func() error) error {
 			return err
 		}
 	}
-	all, err := rules(c, claude)
+	var hub *github.Access
+	if g := c.Identities.GitHub; g != nil {
+		held, err := identity(v)
+		if err != nil {
+			return err
+		}
+		hub = held.Access(Branches(s.VM), g.Repos, g.Upstreams)
+	}
+	all, err := rules(c, claude, hub)
 	if err != nil {
 		return err
 	}

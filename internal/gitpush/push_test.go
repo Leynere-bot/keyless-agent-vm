@@ -349,7 +349,11 @@ func TestRefusal(t *testing.T) {
 func TestWithoutThin(t *testing.T) {
 	service := line("# service=git-receive-pack\n") + "0000"
 	for name, c := range map[string]struct{ from, to string }{
-		"a repo":        {service + line(one+" refs/heads/main\x00report-status push-options atomic push-cert=x ofs-delta\n") + "more", service + line(one+" refs/heads/main\x00no-thin report-status atomic ofs-delta\n")},
+		"a repo": {service + line(one+" refs/heads/main\x00report-status push-options atomic push-cert=x ofs-delta\n") + "more", service + line(one+" refs/heads/main\x00no-thin report-status atomic ofs-delta\n")},
+		"GitHub, as F3 saw it": {
+			service + line(one+" refs/heads/main\x00report-status report-status-v2 delete-refs side-band-64k ofs-delta atomic object-format=sha1 quiet agent=github/x session-id=A:1 push-options\n"),
+			service + line(one+" refs/heads/main\x00no-thin report-status report-status-v2 delete-refs side-band-64k ofs-delta atomic object-format=sha1 quiet agent=github/x session-id=A:1\n"),
+		},
 		"an empty repo": {service + line(None+" capabilities^{}\x00") + "0000", service + line(None+" capabilities^{}\x00no-thin\n")},
 		"said already":  {service + line(one+" refs/heads/main\x00no-thin"), service + line(one+" refs/heads/main\x00no-thin\n")},
 		"a fetch":       {line("# service=git-upload-pack\n") + "0000" + line(one+" HEAD\x00thin-pack"), ""},
