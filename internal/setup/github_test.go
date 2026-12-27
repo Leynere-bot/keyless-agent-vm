@@ -517,7 +517,7 @@ func TestRevoke(t *testing.T) {
 
 const branchesPath = "/repos/the-bot/project/git/matching-refs/heads/bot/dev-0a1b2c3d"
 
-// left has a lab's GitHub hold what a sandbox may leave there.
+// leave has a lab's GitHub hold what a sandbox may leave there.
 func (l *hubLab) leave() {
 	l.left = map[string]string{
 		"/repos/the-bot/project/actions/runs": `{"total_count":0}`,

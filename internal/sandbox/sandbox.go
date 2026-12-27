@@ -449,15 +449,15 @@ func (m *Manager) Resume(ctx context.Context, name string) error {
 // Destroy deletes a sandbox and all that was made for it. Without force, it refuses while there is unpushed work, or if
 // the transcripts cannot be collected. It can be interrupted anywhere and run again.
 func (m *Manager) Destroy(ctx context.Context, name string, force bool) error {
+	return m.destroy(ctx, name, force, false)
+}
+
+func (m *Manager) destroy(ctx context.Context, name string, force, purge bool) error {
 	f, err := manifest.Open(m.Dir, name)
 	if err != nil {
 		return err
 	}
 	defer f.Close()
-	return m.destroy(ctx, f, force, false)
-}
-
-func (m *Manager) destroy(ctx context.Context, f *manifest.Manifest, force, purge bool) error {
 	again := "destroy"
 	if purge {
 		again = "rebuild --purge"
@@ -696,14 +696,7 @@ func (m *Manager) Rebuild(ctx context.Context, name string, force, purge bool) e
 	if err != nil {
 		return err
 	}
-	if err := func() error {
-		f, err := manifest.Open(m.Dir, name)
-		if err != nil {
-			return err
-		}
-		defer f.Close()
-		return m.destroy(ctx, f, force, purge)
-	}(); err != nil {
+	if err := m.destroy(ctx, name, force, purge); err != nil {
 		return err
 	}
 	return m.create(ctx, c)

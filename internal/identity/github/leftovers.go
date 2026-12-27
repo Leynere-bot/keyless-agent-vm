@@ -1,7 +1,6 @@
 package github
 
 import (
-	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -198,7 +197,7 @@ func (a *account) closeAll(ctx context.Context, bot, upstream string, b Branch, 
 }
 
 func (a *account) write(ctx context.Context, method, path, body string, want int) error {
-	r, err := http.NewRequestWithContext(ctx, method, "https://"+apiHost+path, bytes.NewReader([]byte(body)))
+	r, err := http.NewRequestWithContext(ctx, method, "https://"+apiHost+path, strings.NewReader(body))
 	if err != nil {
 		return err
 	}
