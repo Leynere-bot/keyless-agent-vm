@@ -3,6 +3,7 @@ package sandbox
 import (
 	"net"
 	"path/filepath"
+	goruntime "runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -13,7 +14,7 @@ import (
 func TestLooksVPN(t *testing.T) {
 	const card = net.FlagUp | net.FlagBroadcast | net.FlagMulticast
 	for _, c := range []struct {
-		name  string
+		name  string // then what Windows says of it, after a |
 		flags net.Flags
 		addr  string
 		want  bool
@@ -30,19 +31,28 @@ func TestLooksVPN(t *testing.T) {
 		{"OpenVPN TAP-Windows6", card, "192.0.2.5/24", true},
 		{"tap0", card, "192.0.2.5/24", true},
 		{"tape", card, "192.0.2.5/24", false},
+		{"Ethernet 3|Realtek PCIe GbE Family Controller", card, "192.0.2.5/24", false},
+		{"Ethernet 3|PANGP Virtual Ethernet Adapter", card, "192.0.2.5/24", true},
+		{"Ethernet 3|Cisco AnyConnect Virtual Miniport Adapter", card, "192.0.2.5/24", true},
+		{"Ethernet 3|TAP-Windows Adapter V9", card, "192.0.2.5/24", true},
+		{"Ethernet 3|TAP-Windows Adapter V9", card &^ net.FlagUp, "192.0.2.5/24", false},
 	} {
 		ip, of, err := net.ParseCIDR(c.addr)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if got := looksVPN(c.name, c.flags, []net.Addr{&net.IPNet{IP: ip, Mask: of.Mask}}); got != c.want {
+		name, about, _ := strings.Cut(c.name, "|")
+		if got := looksVPN(name, about, c.flags, []net.Addr{&net.IPNet{IP: ip, Mask: of.Mask}}); got != c.want {
 			t.Errorf("%s (%s, %s): %v", c.name, c.flags, c.addr, got)
 		}
 	}
-	if looksVPN("tun0", net.FlagUp|net.FlagPointToPoint, nil) {
+	if looksVPN("tun0", "", net.FlagUp|net.FlagPointToPoint, nil) {
 		t.Error("a tunnel that has no address is not in use")
 	}
 	_ = VPNs() // of this machine: whatever it has, it is read
+	if about := described(); goruntime.GOOS == "windows" && len(about) == 0 {
+		t.Error("Windows says nothing of its network cards")
+	}
 }
 
 func TestVPNWarned(t *testing.T) {

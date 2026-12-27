@@ -8,6 +8,7 @@ import (
 	"net"
 	"net/http"
 	"net/netip"
+	"slices"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -20,9 +21,15 @@ const (
 
 	// tries asks for a page by each way given, all at the same time, and writes the number of each one that was answered. sbx
 	// accepts a connection that its rules refuse, then closes it, and its own proxy answers 403: only a page or a redirect counts.
+	// A network that is not up yet would look closed as well: the first thing is an answer of the VM's own proxy, whatever it is.
 	tries = `set -f
 unset no_proxy NO_PROXY
-command -v curl > /dev/null || exit 1
+up=
+for n in 1 2 3 4 5 6 7 8 9 10; do
+  case $(curl -sS -m 3 -o /dev/null -w '%{http_code}' http://up.keyless-agent-vm.invalid/ 2> /dev/null) in [1-9]*) up=1; break ;; esac
+  sleep 1
+done
+[ -n "$up" ] || { echo "its proxy does not answer it" >&2; exit 1; }
 i=0
 for way do
   i=$((i + 1))
@@ -37,7 +44,8 @@ echo done`
 // way is one way around the proxy: what it is, and what curl is given for it.
 type way struct{ name, args string }
 
-// ways are those that ADR 0001 tried. at is the addresses of the outside site, and mine a page of my machine's loopback, by its
+// ways are the HTTP and HTTPS ones of ADR 0001. Not tried: UDP, ping, the local network, another sandbox, and TLS without a
+// server's name, which the site refuses. at is the addresses of the outside site, and mine a page of my machine's loopback, by its
 // port and its path.
 func ways(at []netip.Addr, mine string) []way {
 	const direct, through = "--noproxy * ", "-x http://" + inner + " "
@@ -69,7 +77,7 @@ func family(a netip.Addr) string {
 	return "IPv4"
 }
 
-// Escape has the VM try every way around the proxy, and fails if one works: the rules that Audit reads may be there and no
+// Escape has the VM try these ways around the proxy, and fails if one works: the rules that Audit reads may be there and no
 // longer hold, after an update of sbx or of my system. What the VM says cannot be trusted, but a visit to my page is seen here.
 func (r *Runtime) Escape(ctx context.Context, vm string) error {
 	found, err := r.lookup(ctx, "ip", outside+".")
@@ -78,7 +86,11 @@ func (r *Runtime) Escape(ctx context.Context, vm string) error {
 	}
 	var at []netip.Addr // one of each family is enough
 	for _, a := range found {
-		if a = a.Unmap(); len(at) == 0 || len(at) == 1 && at[0].Is6() != a.Is6() {
+		a = a.Unmap()
+		if !a.IsGlobalUnicast() || a.IsPrivate() { // a filter of names, for instance: the tries would prove nothing
+			return fmt.Errorf("the ways around the proxy cannot be tried: here, %s leads to an address that is not on the internet", outside)
+		}
+		if len(at) == 0 || len(at) == 1 && at[0].Is6() != a.Is6() {
 			at = append(at, a)
 		}
 	}
@@ -123,7 +135,9 @@ func (r *Runtime) Escape(ctx context.Context, vm string) error {
 		if err != nil || i < 1 || i > len(all) {
 			return errors.New("the VM answers the self-test with something else")
 		}
-		open = append(open, all[i-1].name)
+		if name := all[i-1].name; !slices.Contains(open, name) {
+			open = append(open, name)
+		}
 	}
 	if visits.Load() > 0 && len(open) == 0 {
 		open = []string{"this machine, which saw it"}
