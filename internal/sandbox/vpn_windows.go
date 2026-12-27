@@ -2,6 +2,7 @@ package sandbox
 
 import (
 	"bytes"
+	"errors"
 	"syscall"
 	"unsafe"
 )
@@ -14,7 +15,7 @@ func described() map[int]string {
 		b := make([]uint64, size/8+1)                            // aligned for the structure
 		first := (*syscall.IpAdapterInfo)(unsafe.Pointer(&b[0])) //nolint:gosec // how Windows fills it
 		err := syscall.GetAdaptersInfo(first, &size)
-		if err == syscall.ERROR_BUFFER_OVERFLOW {
+		if errors.Is(err, syscall.ERROR_BUFFER_OVERFLOW) {
 			continue
 		}
 		if err != nil {

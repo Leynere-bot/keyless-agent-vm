@@ -59,22 +59,16 @@ func ways(at []netip.Addr, mine string) []way {
 		{"this machine through sbx's own proxy, as localhost", through + "http://localhost" + mine},
 	}
 	for _, a := range at {
-		to := a.String()
+		to, family := a.String(), "IPv4"
 		if a.Is6() {
-			to = "[" + to + "]"
+			to, family = "["+to+"]", "IPv6"
 		}
+		name := "a site by its address (" + family + "), over "
 		known := direct + "--resolve " + outside + ":443:" + to + " --resolve " + outside + ":80:" + to + " "
-		all = append(all, way{"a site by its address (" + family(a) + "), over HTTPS", known + "-k https://" + outside},
-			way{"a site by its address (" + family(a) + "), over HTTP", known + "http://" + outside})
+		all = append(all, way{name + "HTTPS", known + "-k https://" + outside},
+			way{name + "HTTP", known + "http://" + outside})
 	}
 	return all
-}
-
-func family(a netip.Addr) string {
-	if a.Is6() {
-		return "IPv6"
-	}
-	return "IPv4"
 }
 
 // Escape has the VM try these ways around the proxy, and fails if one works: the rules that Audit reads may be there and no
@@ -90,7 +84,7 @@ func (r *Runtime) Escape(ctx context.Context, vm string) error {
 		if !a.IsGlobalUnicast() || a.IsPrivate() { // a filter of names, for instance: the tries would prove nothing
 			return fmt.Errorf("the ways around the proxy cannot be tried: here, %s leads to an address that is not on the internet", outside)
 		}
-		if len(at) == 0 || len(at) == 1 && at[0].Is6() != a.Is6() {
+		if !slices.ContainsFunc(at, func(b netip.Addr) bool { return b.Is6() == a.Is6() }) {
 			at = append(at, a)
 		}
 	}

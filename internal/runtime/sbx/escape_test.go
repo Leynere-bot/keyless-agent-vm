@@ -113,26 +113,23 @@ func TestTries(t *testing.T) {
 	defer s.Close()
 	t.Setenv("no_proxy", "localhost") // of the VM, which would have curl leave the proxy aside
 	t.Setenv("http_proxy", s.URL)
-	run := func(ways ...string) []string {
-		out, err := exec.CommandContext(t.Context(), "sh", append([]string{"-c", tries, "sh"}, ways...)...).Output() //nolint:gosec // the script under test
-		if err != nil {
-			t.Fatal(err)
-		}
+	run := func(script string, ways ...string) ([]string, error) {
+		out, err := exec.CommandContext(t.Context(), "/bin/sh", append([]string{"-c", script, "sh"}, ways...)...).Output() //nolint:gosec // the script under test
 		said := strings.Fields(string(out))
 		slices.Sort(said)
-		return said
+		return said, err
 	}
-	const direct = "--noproxy * "
-	got := run(direct+s.URL+"/refused", direct+s.URL+"/", direct+s.URL+"/cut", direct+s.URL+"/moved", direct+"http://127.0.0.1:1/", "-x "+s.URL+" http://localhost/", "-x http://127.0.0.1:1 "+s.URL+"/")
-	if want := []string{"2", "4", "6", "done"}; !slices.Equal(got, want) {
-		t.Errorf("%q, not %q", got, want)
+	const direct, hurried = "--noproxy * ", "sleep() { :; }\n" + tries
+	got, err := run(tries, direct+s.URL+"/refused", direct+s.URL+"/", direct+s.URL+"/cut", direct+s.URL+"/moved", direct+"http://127.0.0.1:1/", "-x "+s.URL+" http://localhost/", "-x http://127.0.0.1:1 "+s.URL+"/")
+	if want := []string{"2", "4", "6", "done"}; err != nil || !slices.Equal(got, want) {
+		t.Errorf("%v, %q, not %q", err, got, want)
 	}
 	t.Setenv("http_proxy", "http://127.0.0.1:1")
-	if err := exec.CommandContext(t.Context(), "sh", "-c", "sleep() { :; }\n"+tries, "sh", direct+s.URL+"/").Run(); err == nil { //nolint:gosec // the same
+	if _, err := run(hurried, direct+s.URL+"/"); err == nil {
 		t.Error("a VM whose network is not up looks closed")
 	}
 	t.Setenv("PATH", t.TempDir())
-	if err := exec.CommandContext(t.Context(), "/bin/sh", "-c", "sleep() { :; }\n"+tries, "sh", direct+s.URL+"/").Run(); err == nil { //nolint:gosec // the same
+	if _, err := run(hurried, direct+s.URL+"/"); err == nil {
 		t.Error("without curl, every way looks closed")
 	}
 }
