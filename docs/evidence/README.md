@@ -20,6 +20,17 @@ There is no page yet: the first one comes with the first full run of the CLI on 
 4. **Say where it was seen from.** The VM is not trusted, its own reports included: a protection is shown by what the proxy, the runtime or GitHub says, not only by what the agent says.
 5. **Short extracts, never a whole log**, and every page goes through the [publishing checklist](../publishing-checklist.md) first. A protection that failed is published only once it is fixed, with both runs.
 
+## Images
+
+Text first: it can be searched, compared and copied. A screenshot is for what text cannot show, such as the sandbox in the Claude app.
+
+- Three for a page at most, in `docs/evidence/images/`, each named after its page.
+- Cropped to the part that counts. What must stay private is cut out or covered with a solid block, never blurred, and the file's metadata is removed.
+- A sentence under each one says what it shows, and the page still makes sense without it.
+- I look at each one before it is pushed: no scan reads an image, and it stays in the history.
+
+No video here: it is hard to check, and one frame can show too much. The demo of the README is for presenting the project, not for proving it.
+
 ## Template
 
 ```markdown
