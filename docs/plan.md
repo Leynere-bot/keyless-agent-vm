@@ -850,7 +850,7 @@ Rewritten on 2026-12-26 for Docker Sandboxes ([ADR 0001](adr/0001-runtime.md)) a
 
 ### M6 Agents ready at start
 
-**In pull request 21**: the setup, the session, and a self-test that reads what the runtime says of the VM and sends one request through the proxy. **After the [first full run](evidence/2026-12-27-first-full-run.md)**: the direct connections that must fail, and the warning while a VPN is up. **Left**: this part of the self-test on a real sandbox. Until it was seen there, a sandbox is for trials only, with no VPN up.
+**In pull request 21**: the setup, the session, and a self-test that reads what the runtime says of the VM and sends one request through the proxy. **After the [first full run](evidence/2026-12-27-first-full-run.md)**: the direct connections that must fail, and the warning while a VPN is up. This check [sees a real sandbox that is opened on purpose](evidence/2026-12-27-ways-around-the-proxy.md). **Left**: `create` and `start` with it, in the next full run. Until then, a sandbox is for trials only, with no VPN up.
 
 **Tasks**
 - [ ] A `tmux` session, one window per configured agent: `claude remote-control` for Claude Code, from `~/work`, in `same-dir` mode, prompts off by default (F2). The CLI starts it through the runtime's command execution once the setup is copied and the self-test passes, never at boot; a script in the window starts the agent again when it exits, waiting between tries and never giving up (a Docker Sandboxes VM has no systemd).
