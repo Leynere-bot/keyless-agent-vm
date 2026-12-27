@@ -191,7 +191,7 @@ func (s *Server) Serve(ctx context.Context, ready func() error) error {
 	if err != nil {
 		return err
 	}
-	side := &side{find: s.Public, tick: cmp.Or(s.tick, 10*time.Second), age: cmp.Or(s.age, 5*time.Minute)}
+	side := &side{find: s.Public, nics: net.InterfaceAddrs, tick: cmp.Or(s.tick, 10*time.Second), age: cmp.Or(s.age, 5*time.Minute)}
 	// The port says that no other process serves this sandbox: the socket and the log are then ours.
 	l, err := (&net.ListenConfig{}).Listen(ctx, "tcp", net.JoinHostPort("127.0.0.1", strconv.Itoa(held.Port)))
 	if err != nil {
@@ -445,8 +445,9 @@ func control(ctx context.Context, p *proxy.Proxy, agent signer, kept *state, sto
 // side follows the addresses of my side while the proxy runs.
 type side struct {
 	find func(context.Context) ([]netip.Addr, error)
-	tick time.Duration // between two looks at the network cards
-	age  time.Duration // of a public address that is looked up again
+	nics func() ([]net.Addr, error) // the addresses of the network cards
+	tick time.Duration              // between two looks at the network cards
+	age  time.Duration              // of a public address that is looked up again
 
 	mu     sync.Mutex
 	public []netip.Addr // the last ones found, the current one at the end
@@ -468,6 +469,26 @@ func (s *side) look(ctx context.Context) error {
 		s.public = append(slices.DeleteFunc(s.public, func(b netip.Addr) bool { return a == b }), a)
 	}
 	s.public = s.public[max(0, len(s.public)-16):]
+	if s.read.IsZero() { // without them, my IPv6 addresses would not be refused
+		if err := s.readCards(); err != nil {
+			return fmt.Errorf("the addresses of my network cards are not known, so they cannot be refused to the sandbox: %w", err)
+		}
+	}
+	return nil
+}
+
+// readCards keeps the addresses read before when it fails.
+func (s *side) readCards() error {
+	addrs, err := s.nics()
+	if err != nil {
+		return err
+	}
+	s.cards, s.read = nil, time.Now()
+	for _, a := range addrs {
+		if p, err := netip.ParsePrefix(a.String()); err == nil {
+			s.cards = append(s.cards, p.Addr())
+		}
+	}
 	return nil
 }
 
@@ -476,14 +497,7 @@ func (s *side) now() proxy.Side {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if time.Since(s.read) > 5*time.Second {
-		if addrs, err := net.InterfaceAddrs(); err == nil {
-			s.cards, s.read = nil, time.Now()
-			for _, a := range addrs {
-				if p, err := netip.ParsePrefix(a.String()); err == nil {
-					s.cards = append(s.cards, p.Addr())
-				}
-			}
-		}
+		_ = s.readCards() // the ones that look read before are kept
 	}
 	return proxy.NewSide(slices.Concat(s.public, s.cards)...)
 }

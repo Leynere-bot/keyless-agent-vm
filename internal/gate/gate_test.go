@@ -1084,7 +1084,7 @@ func TestPublic(t *testing.T) {
 func TestSide(t *testing.T) {
 	var answer []netip.Addr
 	var fails error
-	s := &side{find: func(context.Context) ([]netip.Addr, error) { return answer, fails }}
+	s := &side{find: func(context.Context) ([]netip.Addr, error) { return answer, fails }, nics: net.InterfaceAddrs}
 	if s.look(t.Context()) == nil {
 		t.Error("no address passes")
 	}
@@ -1112,6 +1112,33 @@ func TestSide(t *testing.T) {
 	addrs, err := net.InterfaceAddrs()
 	if err != nil || len(s.cards) != len(addrs) {
 		t.Errorf("%d addresses of %d cards' (%v)", len(s.cards), len(addrs), err)
+	}
+}
+
+// A sandbox does not start while the addresses of my network cards are not known, and a later failure keeps the known ones.
+func TestCards(t *testing.T) {
+	card := netip.AddrFrom4([4]byte{1, 1, 1, 1})
+	var fails error
+	s := &side{
+		find: func(context.Context) ([]netip.Addr, error) {
+			return []netip.Addr{netip.AddrFrom4([4]byte{8, 8, 8, 8})}, nil
+		},
+		nics: func() ([]net.Addr, error) {
+			return []net.Addr{&net.IPNet{IP: card.AsSlice(), Mask: net.CIDRMask(24, 32)}}, fails
+		},
+	}
+	fails = errors.New("no list")
+	if err := s.look(t.Context()); err == nil || !strings.Contains(err.Error(), "no list") {
+		t.Errorf("cards that cannot be read pass: %v", err)
+	}
+	fails = nil
+	if err := s.look(t.Context()); err != nil || s.now().Refused(card) == nil {
+		t.Errorf("the address of a card is not refused: %v", err)
+	}
+	fails = errors.New("no list")
+	s.read = time.Now().Add(-time.Hour)
+	if err := s.look(t.Context()); err != nil || s.now().Refused(card) == nil {
+		t.Errorf("the address known before is not kept: %v", err)
 	}
 }
 
