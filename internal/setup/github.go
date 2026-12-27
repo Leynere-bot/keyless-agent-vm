@@ -319,8 +319,9 @@ const (
 )
 
 // Purge deletes the branches that a sandbox pushed, and closes their pull requests, after it said which. The sandbox must be
-// stopped, or it can push them again. With no token that works, it only looks, as anybody can.
-func (s *Setup) Purge(ctx context.Context, vm string) error {
+// stopped, or it can push them again. With no token that works, it only looks, as anybody can. It calls taking before it takes
+// one that is handed over, for destroy to have it revoked.
+func (s *Setup) Purge(ctx context.Context, vm string, taking func() error) error {
 	branches := gate.Branches(vm)
 	held, err := s.Tokens.GitHub(vm)
 	if err != nil {
@@ -328,6 +329,9 @@ func (s *Setup) Purge(ctx context.Context, vm string) error {
 	}
 	if held == nil || held.Bot == "" { // it never had GitHub
 		return nil
+	}
+	if err := taking(); err != nil {
+		return err
 	}
 	from := s.handOver(vm)
 	given, err := s.takeToken(vm, from, held)

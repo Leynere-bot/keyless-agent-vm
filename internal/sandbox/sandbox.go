@@ -41,8 +41,9 @@ type Manager struct {
 	// Undo deletes a resource of the manifest, by its kind, all but the VM. One already deleted is no error. With force, it
 	// waits for nobody.
 	Undo map[string]func(ctx context.Context, id string, force bool) error
-	// Purge deletes what a VM pushed. It comes once the VM is stopped, and before its logins end.
-	Purge func(ctx context.Context, vm string) error
+	// Purge deletes what a VM pushed. It comes once the VM is stopped, and before its logins end. It calls taking before it can
+	// take a token from its owner: a destroy that was interrupted may have ended the others, and would not end this one.
+	Purge func(ctx context.Context, vm string, taking func() error) error
 	// Transcripts are the agents' own records, collected by destroy: paths under the home folder of the VM's user.
 	Transcripts []string
 	// Patience is how long destroy waits for a VM to start, to answer, to hand over its transcripts and to stop: a hostile one
@@ -85,13 +86,22 @@ var owners = map[string]string{
 
 // logins writes down the logins that a sandbox can get with a config, before it gets them.
 func logins(f *manifest.Manifest, c *config.Sandbox) error {
-	claude, hub := manifest.Resource{Kind: ClaudeKind, ID: f.VM()}, manifest.Resource{Kind: GitHubKind, ID: f.VM()}
+	claude := manifest.Resource{Kind: ClaudeKind, ID: f.VM()}
 	if c.Agents.ClaudeCode != nil && !slices.Contains(f.Resources, claude) {
 		if err := f.Add(claude.Kind, claude.ID); err != nil {
 			return err
 		}
 	}
-	if c.Identities.GitHub == nil || slices.Contains(f.Resources, hub) {
+	if c.Identities.GitHub == nil {
+		return nil
+	}
+	return tokens(f)
+}
+
+// tokens writes down that a sandbox can hold GitHub tokens, before it takes one.
+func tokens(f *manifest.Manifest) error {
+	hub := manifest.Resource{Kind: GitHubKind, ID: f.VM()}
+	if slices.Contains(f.Resources, hub) {
 		return nil
 	}
 	// destroy goes backward, and waits for the token's owner: all that it does alone comes first, but for the proxy's secrets.
@@ -505,7 +515,7 @@ func (m *Manager) destroy(ctx context.Context, name string, force, purge bool) e
 	}
 	// Before it was ready, nobody worked in it. Once its proxy is gone, it pushed nothing since the last time, and its tokens are gone too.
 	if purge && f.Ready && (!f.Purged || slices.Contains(f.Resources, manifest.Resource{Kind: ProxyKind, ID: f.VM()})) {
-		err := m.Purge(ctx, f.VM())
+		err := m.Purge(ctx, f.VM(), func() error { return tokens(f) })
 		if err == nil {
 			f.Purged = true
 			err = f.Save()

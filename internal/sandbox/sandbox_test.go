@@ -615,7 +615,7 @@ func TestRebuild(t *testing.T) {
 func TestPurge(t *testing.T) {
 	l, ctx := newLab(t), t.Context()
 	purged, fails := 0, error(nil)
-	l.Purge = func(_ context.Context, vm string) error {
+	l.Purge = func(_ context.Context, vm string, _ func() error) error {
 		purged++
 		if l.vms[vm] == runtime.Running {
 			t.Error("the branches are deleted while the VM can push them again")
@@ -669,6 +669,71 @@ func TestPurge(t *testing.T) {
 	fails = errors.New("no token left")
 	if err := l.Rebuild(ctx, "dev", true, true); err != nil || purged != 4 || l.home(t) == before || !strings.Contains(strings.Join(l.warned, " "), "no token left") {
 		t.Errorf("forced: %v, purged %d times, %q", err, purged, l.warned)
+	}
+}
+
+// A destroy ended the tokens, then failed. The purge that follows takes another one, which is to be ended too.
+func TestPurgeTakesAToken(t *testing.T) {
+	l, ctx := newLab(t), t.Context()
+	path := filepath.Join(l.Settings.Folders.Configs, "dev.yaml")
+	b, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	write(t, path, string(b)+"identities: {github: {account: bot, repos: [], upstreams: [owner/project]}}\n")
+	works := 0 // tokens
+	l.Identities = func(_ context.Context, _ string, c *config.Sandbox) error {
+		if c != nil {
+			works++
+		}
+		return nil
+	}
+	l.Undo[GitHubKind] = func(_ context.Context, id string, _ bool) error {
+		if _, ok := l.proxies[id]; !ok {
+			t.Error("revoked after the proxy's secrets are gone")
+		}
+		if err := l.call("revocation"); err != nil {
+			return err
+		}
+		works = 0
+		return nil
+	}
+	hub := func() bool {
+		f, err := manifest.Look(l.Dir, "dev")
+		return err == nil && slices.ContainsFunc(f.Resources, func(r manifest.Resource) bool { return r.Kind == GitHubKind })
+	}
+	takes := true
+	l.Purge = func(_ context.Context, _ string, taking func() error) error {
+		if !takes {
+			return errors.New("no vault")
+		}
+		if err := taking(); err != nil {
+			return err
+		}
+		if !hub() {
+			t.Error("a token is taken, and is not written down")
+		}
+		works++
+		return nil
+	}
+	if err := l.Manager.Create(ctx, "dev"); err != nil {
+		t.Fatal(err)
+	}
+	l.fail = "proxy delete"
+	if err := l.Destroy(ctx, "dev", false); err == nil || works != 0 || hub() {
+		t.Fatalf("%v, %d tokens work", err, works)
+	}
+	takes = false
+	if err := l.Rebuild(ctx, "dev", false, true); err == nil || hub() {
+		t.Errorf("no token was taken, and destroy would wait for one: %v", err)
+	}
+	takes, l.fail = true, "revocation"
+	if err := l.Rebuild(ctx, "dev", false, true); err == nil || works != 1 || len(l.proxies) != 1 {
+		t.Errorf("the sandbox goes with a token that works: %v, %d tokens work", err, works)
+	}
+	l.fail, l.calls = "", nil
+	if err := l.Destroy(ctx, "dev", false); err != nil || works != 0 || !slices.Contains(l.calls, "revocation") {
+		t.Errorf("%v, %d tokens work, %q", err, works, l.calls)
 	}
 }
 

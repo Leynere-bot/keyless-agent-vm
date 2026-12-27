@@ -120,6 +120,9 @@ type hubLab struct {
 	closed int // how many times the proxy was stopped
 	file   string
 	c      *config.Sandbox
+
+	taking    int   // how many times Purge had a token written down
+	unwritten error // what this fails with
 }
 
 func newHub(t *testing.T) *hubLab {
@@ -554,31 +557,53 @@ func TestForksAreLookedAt(t *testing.T) {
 	}
 }
 
+// purge checks that a token is written down before it can be taken.
+func (l *hubLab) purge(t *testing.T) error {
+	t.Helper()
+	_, none := os.Stat(l.file)
+	l.taking = 0
+	return l.Purge(t.Context(), vm, func() error {
+		l.taking++
+		if _, err := os.Stat(l.file); (err == nil) != (none == nil) {
+			t.Error("the token was taken before it was written down")
+		}
+		return l.unwritten
+	})
+}
+
 func TestPurge(t *testing.T) {
 	l := newHub(t)
-	if err := l.Purge(t.Context(), vm); err != nil || len(l.said) != 0 {
+	if err := l.purge(t); err != nil || len(l.said) != 0 || l.taking != 0 {
 		t.Errorf("with no GitHub: %v, %q", err, l.said)
 	}
 	l.leave()
-	if err := l.Purge(t.Context(), vm); err != nil || !slices.Equal(l.wrote, []string{"PATCH /repos/owner/project/pulls/7", "DELETE /repos/the-bot/project/git/refs/heads/bot/dev-0a1b2c3d/work"}) {
+	if err := l.purge(t); err != nil || !slices.Equal(l.wrote, []string{"PATCH /repos/owner/project/pulls/7", "DELETE /repos/the-bot/project/git/refs/heads/bot/dev-0a1b2c3d/work"}) {
 		t.Errorf("%v, %q", err, l.wrote)
 	}
 	if said := strings.Join(l.said, "\n"); !strings.Contains(l.said[0], "1 branch(es) of this sandbox to delete:\n  the-bot/project bot/dev-0a1b2c3d/work") || !strings.Contains(said, "closing https://github.com/owner/project/pull/7") || !strings.Contains(said, "no branch") {
 		t.Errorf("%q", l.said)
 	}
 	delete(l.takes, token("a"))
-	if err := l.Purge(t.Context(), vm); err != nil {
+	if err := l.purge(t); err != nil {
 		t.Errorf("again, once its token was revoked: %v", err)
 	}
 
 	l = newHub(t)
 	l.leave()
 	delete(l.takes, token("a"))
-	if err := l.Purge(t.Context(), vm); err == nil || len(l.wrote) != 0 || !strings.Contains(err.Error(), l.file) || !strings.Contains(l.said[0], "bot/dev-0a1b2c3d/work") {
+	if err := l.purge(t); err == nil || len(l.wrote) != 0 || !strings.Contains(err.Error(), l.file) || !strings.Contains(l.said[0], "bot/dev-0a1b2c3d/work") {
 		t.Errorf("its token was revoked before: %v, %q, %q", err, l.wrote, l.said)
 	}
 	l.give(t, token("b"))
-	if err := l.Purge(t.Context(), vm); err != nil || len(l.wrote) != 2 {
+	l.unwritten = errors.New("the disk is full")
+	if err := l.purge(t); !errors.Is(err, l.unwritten) || len(l.wrote) != 0 {
+		t.Errorf("a token that cannot be written down: %v, %q", err, l.wrote)
+	}
+	if _, err := os.Stat(l.file); err != nil {
+		t.Errorf("it was taken all the same: %v", err)
+	}
+	l.unwritten = nil
+	if err := l.purge(t); err != nil || len(l.wrote) != 2 || l.taking != 1 {
 		t.Errorf("with a new token: %v, %q", err, l.wrote)
 	}
 	l.gone(t)
@@ -593,7 +618,7 @@ func TestPurge(t *testing.T) {
 		l := newHub(t)
 		l.leave()
 		change(l)
-		if err := l.Purge(t.Context(), vm); err == nil || strings.Contains(err.Error(), token("a")) || len(l.wrote) != map[bool]int{true: 2 * (looks - 1)}[l.stays] {
+		if err := l.purge(t); err == nil || strings.Contains(err.Error(), token("a")) || len(l.wrote) != map[bool]int{true: 2 * (looks - 1)}[l.stays] || l.lost && l.taking != 0 {
 			t.Errorf("%s: %v, %q", name, err, l.wrote)
 		}
 	}
@@ -614,19 +639,19 @@ func TestPurgeGoesOn(t *testing.T) {
 	l := newHub(t)
 	l.leave()
 	l.i.Forks = append(l.i.Forks, github.Repo{Name: "the-bot/gone", ID: "R_gone"})
-	if err := l.Purge(t.Context(), vm); err == nil || !strings.Contains(err.Error(), "the-bot/gone is no more") || deleted(l) != 1 {
+	if err := l.purge(t); err == nil || !strings.Contains(err.Error(), "the-bot/gone is no more") || deleted(l) != 1 {
 		t.Errorf("a fork that is gone keeps the others from being looked at, or is not said: %v, %q", err, l.wrote)
 	}
 	l = newHub(t)
 	l.leave()
 	l.left[branchesPath], l.refuses = refs("a", "b", "c"), "/a"
-	if err := l.Purge(t.Context(), vm); err == nil || !strings.Contains(err.Error(), "/a: ") || deleted(l) != 3 {
+	if err := l.purge(t); err == nil || !strings.Contains(err.Error(), "/a: ") || deleted(l) != 3 {
 		t.Errorf("a branch that stays keeps the others: %v, %q", err, l.wrote)
 	}
 	l = newHub(t)
 	l.leave()
 	l.left[branchesPath], l.refuses = refs("a", "ba", "ca", "da", "ea"), "a"
-	if err := l.Purge(t.Context(), vm); err == nil || deleted(l) != inARow {
+	if err := l.purge(t); err == nil || deleted(l) != inARow {
 		t.Errorf("it goes on when GitHub refuses all: %v, %q", err, l.wrote)
 	}
 }
