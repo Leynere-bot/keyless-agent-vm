@@ -76,6 +76,9 @@ func TestApplyThenUndo(t *testing.T) {
 	before := settings(t)
 	t.Cleanup(func() { protections(t, "undo") })
 
+	if !login(t) {
+		t.Fatal("a login with NTLM does not go out before apply: this test would show nothing")
+	}
 	if refused(t, "203.0.113.1:445") {
 		t.Error("port 445 to the internet is refused before apply: this test would show nothing")
 	}
@@ -209,8 +212,10 @@ func login(t *testing.T) bool {
 		w.WriteHeader(http.StatusUnauthorized)
 	}))
 	defer s.Close()
-	out, _ := powershell(t, "-Command", `$c = New-Object System.Management.Automation.PSCredential('nobody', (ConvertTo-SecureString 'invented' -AsPlainText -Force))
-try { (Invoke-WebRequest -UseBasicParsing -TimeoutSec 20 -Credential $c '`+s.URL+`').StatusCode } catch { $_.Exception.Message }`)
+	// No module of PowerShell: the one for passwords does not load on GitHub's machine.
+	out, _ := powershell(t, "-Command", `$r = [Net.WebRequest]::Create('`+s.URL+`'); $r.Timeout = 20000
+$r.Credentials = [Net.NetworkCredential]::new('nobody', 'invented')
+try { $r.GetResponse().StatusCode } catch { $_.Exception.Message }`)
 	t.Logf("login: answered %t, %s", answered.Load(), strings.TrimSpace(out))
 	return answered.Load()
 }
