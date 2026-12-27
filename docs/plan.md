@@ -687,6 +687,7 @@ keyless-agent-vm/
 ├── docs/
 │   ├── plan.md                    this file, copied in at F0
 │   ├── publishing-checklist.md    what never goes public, and the placeholders (F0)
+│   ├── evidence/                  what was tried for real, one page for each run
 │   └── adr/                       F1 runtime, F2 agents, F3 GitHub identity…
 ├── README.md  CONTRIBUTING.md  SECURITY.md  THREAT_MODEL.md  LICENSE (Apache-2.0)
 ├── AGENTS.md  CLAUDE.md           the agents' instructions (M7, first version with F4)
