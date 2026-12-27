@@ -1,0 +1,280 @@
+package github
+
+import (
+	"context"
+	"encoding/json/v2"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"regexp"
+	"slices"
+	"strings"
+	"time"
+)
+
+// Identity is what a sandbox has on GitHub. It is kept with its secrets.
+type Identity struct {
+	// Tokens are those that its owner gave and that GitHub may still take, the last one at the end. destroy has them all revoked.
+	Tokens []string `json:"tokens"`
+	// InUse is the one of them that Check accepted, and the only one that the proxy adds. What follows is what Check said of it.
+	InUse     string    `json:"inUse"`
+	Expires   time.Time `json:"expires"`
+	Bot       string    `json:"bot"`
+	ID        int64     `json:"id"` // the bot's, which its commits' address holds
+	Upstreams []Repo    `json:"upstreams"`
+	Forks     []Repo    `json:"forks"`
+}
+
+// Token gives the token in use, or nothing.
+func (i *Identity) Token() string {
+	if i == nil {
+		return ""
+	}
+	return i.InUse
+}
+
+// Drop forgets a token that GitHub refuses.
+func (i *Identity) Drop(token string) {
+	i.Tokens = slices.DeleteFunc(i.Tokens, func(one string) bool { return one == token })
+	if i.InUse == token {
+		i.InUse = ""
+	}
+}
+
+// Scope is the only one that a token has here: with it, no private repo is in reach (docs/adr/0003-github-identity.md).
+const Scope = "public_repo"
+
+// ErrRefused says that GitHub takes a token no more: it was revoked, or its time is over.
+var ErrRefused = errors.New("GitHub refuses this token")
+
+// UnfitError says why a token is not one for a sandbox. Its owner has to make another one, and revoke it.
+type UnfitError struct{ why string }
+
+func (e *UnfitError) Error() string { return e.why }
+
+func unfit(format string, args ...any) error { return &UnfitError{fmt.Sprintf(format, args...)} }
+
+var classic = regexp.MustCompile(`^ghp_[A-Za-z0-9]{36,250}$`)
+
+// marks are what Windows' tools add around a text: in UTF-16, one byte in two is zero.
+var marks = strings.NewReplacer("\x00", "", "\xff\xfe", "", "\xfe\xff", "", "\ufeff", "")
+
+// ReadToken finds the token in what its owner hands over. A text that looks like no login of GitHub's at all is no token yet.
+func ReadToken(text string) (string, bool) {
+	text = strings.TrimSpace(marks.Replace(text))
+	return text, classic.MatchString(text) || strings.HasPrefix(text, "github_pat_") && len(text) > 60 && !strings.ContainsAny(text, " \t\r\n")
+}
+
+// account reads the API as the bot, before a sandbox does.
+type account struct {
+	client *http.Client
+	token  string
+}
+
+func newAccount(client *http.Client, token string) *account {
+	own := *client
+	own.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse } // a repo that moved is not the one listed
+	if own.Timeout == 0 {
+		own.Timeout = 30 * time.Second
+	}
+	return &account{&own, token}
+}
+
+// read gives an answer of the API. Its errors never quote the answer.
+func (a *account) read(ctx context.Context, path string, into any) (http.Header, error) {
+	r, err := http.NewRequestWithContext(ctx, http.MethodGet, "https://"+apiHost+path, nil)
+	if err != nil {
+		return nil, err
+	}
+	r.Header.Set("Authorization", "Bearer "+a.token)
+	r.Header.Set("Accept", "application/vnd.github+json")
+	answer, err := a.client.Do(r)
+	if err != nil {
+		return nil, fmt.Errorf("GitHub does not answer: %w", err)
+	}
+	defer answer.Body.Close() //nolint:errcheck // only read
+	b, err := io.ReadAll(io.LimitReader(answer.Body, 4<<20))
+	switch {
+	case answer.StatusCode == http.StatusUnauthorized:
+		return nil, ErrRefused
+	case answer.StatusCode != http.StatusOK:
+		return nil, &statusError{path, answer.StatusCode}
+	case err != nil || json.Unmarshal(b, into) != nil:
+		return nil, fmt.Errorf("the answer of GitHub to %s cannot be read", path)
+	}
+	return answer.Header, nil
+}
+
+type statusError struct {
+	path   string
+	status int
+}
+
+func (e *statusError) Error() string { return fmt.Sprintf("GitHub answers %d to %s", e.status, e.path) }
+
+// Revoked says whether GitHub takes a token no more.
+func Revoked(ctx context.Context, client *http.Client, token string) (bool, error) {
+	var bot user
+	_, err := newAccount(client, token).read(ctx, "/user", &bot)
+	if errors.Is(err, ErrRefused) {
+		return true, nil
+	}
+	return false, err
+}
+
+type repo struct {
+	Name    string `json:"full_name"`
+	ID      string `json:"node_id"`
+	Private *bool  `json:"private"`
+	Fork    bool   `json:"fork"`
+	Owner   user   `json:"owner"`
+	Parent  *repo  `json:"parent"`
+}
+
+func (r *repo) public() bool { return r.Private != nil && !*r.Private }
+
+// is says whether this is a public repo that still has this name.
+func (r *repo) is(name string) bool {
+	return r.public() && r.ID != "" && strings.EqualFold(r.Name, name)
+}
+
+// Check reads what a token opens, and refuses one that opens more than a sandbox needs. It gives what the proxy's rules need:
+// the bot, the upstreams, and the bot's forks of them.
+func Check(ctx context.Context, client *http.Client, token string, repos, upstreams []string) (*Identity, error) {
+	if !classic.MatchString(token) {
+		return nil, unfit("this is not a classic token: a fine-grained one cannot open a pull request on a repo where the bot has no role")
+	}
+	a := newAccount(client, token)
+	var bot struct {
+		user
+		ID int64 `json:"id"`
+	}
+	h, err := a.read(ctx, "/user", &bot)
+	if err != nil {
+		return nil, err
+	}
+	if bot.Login == "" || bot.ID <= 0 {
+		return nil, errors.New("GitHub does not say whose token this is")
+	}
+	if scopes := h.Get("X-Oauth-Scopes"); scopes != Scope {
+		return nil, unfit("the scopes of this token are %q, and must be %s alone", scopes, Scope)
+	}
+	expires, err := expiry(h.Get("Github-Authentication-Token-Expiration"))
+	if err != nil {
+		return nil, err
+	}
+	own, err := a.own(ctx, bot.Login)
+	if err != nil {
+		return nil, err
+	}
+	i := &Identity{Tokens: []string{token}, InUse: token, Expires: expires, Bot: bot.Login, ID: bot.ID}
+	for _, name := range repos {
+		if _, err := a.repo(ctx, name); err != nil {
+			return nil, err
+		}
+	}
+	for _, name := range upstreams {
+		up, err := a.repo(ctx, name)
+		if err != nil {
+			return nil, err
+		}
+		fork, err := a.forkOf(ctx, bot.Login, name, own)
+		if err != nil {
+			return nil, err
+		}
+		i.Upstreams, i.Forks = append(i.Upstreams, *up), append(i.Forks, *fork)
+	}
+	return i, nil
+}
+
+func expiry(text string) (time.Time, error) {
+	if text == "" {
+		return time.Time{}, unfit("this token never expires: give it an end")
+	}
+	for _, layout := range []string{"2006-01-02 15:04:05 UTC", "2006-01-02 15:04:05 -0700"} {
+		if t, err := time.Parse(layout, text); err == nil {
+			return t.UTC(), nil
+		}
+	}
+	return time.Time{}, errors.New("GitHub does not say when this token ends in a way that this version reads")
+}
+
+const (
+	perPage  = 100
+	maxPages = 10
+)
+
+// own gives the names of the bot's repos: its forks, and nothing else. A role on another repo would be one more way to write
+// that GitHub does not refuse.
+func (a *account) own(ctx context.Context, bot string) ([]string, error) {
+	var names []string
+	for page := 1; page <= maxPages; page++ {
+		var some []repo
+		if _, err := a.read(ctx, fmt.Sprintf("/user/repos?per_page=%d&page=%d", perPage, page), &some); err != nil {
+			return nil, err
+		}
+		for _, r := range some {
+			switch {
+			case !repoName.MatchString(r.Name):
+				return nil, errors.New("GitHub names a repo in a way that this version does not read")
+			case !r.public():
+				return nil, unfit("this token sees a private repo, %s", r.Name)
+			case !strings.EqualFold(r.Owner.Login, bot):
+				return nil, unfit("the account of this token, %s, has a role on %s: the bot has none on any repo but its forks", bot, r.Name)
+			case !r.Fork:
+				return nil, unfit("%s is a repo of the account of this token, %s, and no fork: is it the bot's?", r.Name, bot)
+			}
+			names = append(names, r.Name)
+		}
+		if len(some) < perPage {
+			return names, nil
+		}
+	}
+	return nil, fmt.Errorf("the bot has more than %d repos", perPage*maxPages)
+}
+
+// repo reads a repo of the config, which must be public and still have this name.
+func (a *account) repo(ctx context.Context, name string) (*Repo, error) {
+	var r repo
+	_, err := a.read(ctx, "/repos/"+name, &r)
+	var status *statusError
+	switch {
+	case errors.As(err, &status) && status.status == http.StatusNotFound:
+		return nil, fmt.Errorf("identities.github: there is no public repo %s", name)
+	case errors.As(err, &status) && status.status == http.StatusMovedPermanently:
+		return nil, fmt.Errorf("identities.github: %s has another name now", name)
+	case err != nil:
+		return nil, err
+	case !r.is(name):
+		return nil, fmt.Errorf("identities.github: GitHub does not give %s as a public repo", name)
+	}
+	return &Repo{r.Name, r.ID}, nil
+}
+
+func (a *account) forkOf(ctx context.Context, bot, upstream string, own []string) (*Repo, error) {
+	for _, name := range own {
+		var r repo
+		if _, err := a.read(ctx, "/repos/"+name, &r); err != nil {
+			return nil, err
+		}
+		if r.Parent != nil && strings.EqualFold(r.Parent.Name, upstream) && r.is(name) {
+			return &Repo{r.Name, r.ID}, nil
+		}
+	}
+	return nil, fmt.Errorf("the account of this token, %s, has no fork of %s: if it is the bot, make it by hand, signed in as the bot, then try again", bot, upstream)
+}
+
+// Access is what the proxy obeys for this identity, in a sandbox whose branches start with this. With no token in use, GitHub
+// is read as anybody can, and nothing is written: destroy still looks at what was pushed.
+func (i *Identity) Access(branches string, repos, upstreams []string) *Access {
+	if i.Token() == "" {
+		return Planned(repos, upstreams)
+	}
+	return &Access{Bot: i.Bot, Token: i.Token, Branches: branches, Repos: repos, Upstreams: i.Upstreams, Forks: i.Forks, Client: &http.Client{}}
+}
+
+// Planned is the access of a config with no token.
+func Planned(repos, upstreams []string) *Access {
+	return &Access{Bot: "bot", Token: func() string { return "" }, Branches: "bot/x-0/", Repos: slices.Concat(repos, upstreams), Client: &http.Client{}}
+}

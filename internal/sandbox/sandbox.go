@@ -29,6 +29,9 @@ type Manager struct {
 	Dir      string // of the manifests, which only the CLI's account reads
 	Runtime  runtime.Runtime
 	Proxy    Proxy
+	// Identities has the proxy hold the identities of a config, which can ask its owner for one. It comes before each start of the
+	// proxy. With no config, it asks for nothing, and only forgets what works no more.
+	Identities func(ctx context.Context, vm string, c *config.Sandbox) error
 	// Prepare sets a VM up from its config, at each start, and starts no agent.
 	Prepare func(ctx context.Context, vm string, c *config.Sandbox) error
 	// Agents starts the agents of a VM that passed its self-test. A failure leaves the VM as it is: it is as closed as ever.
@@ -66,15 +69,40 @@ type Proxy interface {
 const (
 	ProxyKind  = "proxy"        // what Proxy.Make made
 	ClaudeKind = "claude-login" // one that Claude Code may have since a start, held by the proxy
+	GitHubKind = "github-token" // those that its owner may have handed over since a start
 )
 
-// logins writes down the logins that the agents of a config can get, before they run.
+// owners says where the owner of a sandbox ends a login that destroy could not.
+var owners = map[string]string{
+	ClaudeKind: "sign it out on claude.ai, in the settings of the account",
+	GitHubKind: "revoke it on https://github.com/settings/tokens, signed in as the bot",
+}
+
+// logins writes down the logins that a sandbox can get with a config, before it gets them.
 func logins(f *manifest.Manifest, c *config.Sandbox) error {
-	r := manifest.Resource{Kind: ClaudeKind, ID: f.VM()}
-	if c.Agents.ClaudeCode == nil || slices.Contains(f.Resources, r) {
+	claude, hub := manifest.Resource{Kind: ClaudeKind, ID: f.VM()}, manifest.Resource{Kind: GitHubKind, ID: f.VM()}
+	if c.Agents.ClaudeCode != nil && !slices.Contains(f.Resources, claude) {
+		if err := f.Add(claude.Kind, claude.ID); err != nil {
+			return err
+		}
+	}
+	if c.Identities.GitHub == nil || slices.Contains(f.Resources, hub) {
 		return nil
 	}
-	return f.Add(r.Kind, r.ID)
+	// destroy goes backward, and waits for the token's owner: all that it does alone comes first, but for the proxy's secrets.
+	at := slices.IndexFunc(f.Resources, func(r manifest.Resource) bool { return r.Kind == ProxyKind }) + 1
+	f.Resources = slices.Insert(f.Resources, max(at, 1), hub)
+	return f.Save()
+}
+
+// proxy starts the proxy of a VM once it holds the identities of a config, or as it was when the config is nil.
+func (m *Manager) proxy(ctx context.Context, vm string, c *config.Sandbox) error {
+	if m.Identities != nil {
+		if err := m.Identities(ctx, vm, c); err != nil {
+			return err
+		}
+	}
+	return m.Proxy.Start(ctx, vm, c)
 }
 
 // Create makes the sandbox of <name>.yaml. When it fails, what it made stays in the manifest, for destroy.
@@ -129,7 +157,7 @@ func (m *Manager) make(ctx context.Context, f *manifest.Manifest, c *config.Sand
 	if err := logins(f, c); err != nil {
 		return err
 	}
-	if err := m.Proxy.Start(ctx, f.VM(), c); err != nil {
+	if err := m.proxy(ctx, f.VM(), c); err != nil {
 		return err
 	}
 	return m.Runtime.Create(ctx, f.VM(), c)
@@ -264,7 +292,7 @@ func (m *Manager) start(ctx context.Context, f *manifest.Manifest, c *config.San
 			return err
 		}
 	}
-	err := m.Proxy.Start(ctx, f.VM(), c)
+	err := m.proxy(ctx, f.VM(), c)
 	if err == nil {
 		err = m.Runtime.Start(ctx, f.VM())
 	}
@@ -463,11 +491,12 @@ func (m *Manager) destroy(ctx context.Context, f *manifest.Manifest, force bool)
 			return fmt.Errorf("this version cannot delete the %s %s: use the one that made it", r.Kind, r.ID)
 		}
 		if err := undo(ctx, r.ID); err != nil {
-			if !force || r.Kind != ClaudeKind || ctx.Err() != nil {
+			where := owners[r.Kind]
+			if !force || where == "" || ctx.Err() != nil {
 				return fmt.Errorf("the %s %s is not deleted: %w\nRun destroy %s again", r.Kind, r.ID, err, f.Name)
 			}
 			// Nothing here can do more, and its owner can.
-			m.Warn(fmt.Sprintf("the Claude login of %s may still work: sign it out on claude.ai, in the settings of the account (%v)", f.Name, err))
+			m.Warn(fmt.Sprintf("the %s of %s may still work: %s (%v)", r.Kind, f.VM(), where, err))
 		}
 		if err := f.Drop(r); err != nil {
 			if !force || r.Kind == manifest.VM {

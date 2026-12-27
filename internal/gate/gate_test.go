@@ -17,6 +17,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"runtime"
 	"strings"
 	"sync"
@@ -27,6 +28,7 @@ import (
 
 	"github.com/Leynere/keyless-agent-vm/internal/agent/claudecode"
 	"github.com/Leynere/keyless-agent-vm/internal/config"
+	"github.com/Leynere/keyless-agent-vm/internal/identity/github"
 	"github.com/Leynere/keyless-agent-vm/internal/proxy"
 	"github.com/Leynere/keyless-agent-vm/internal/values"
 	"github.com/Leynere/keyless-agent-vm/internal/vault"
@@ -988,6 +990,51 @@ func TestDeleteWhileItEnds(t *testing.T) {
 	}
 }
 
+// The proxy starts with the token that is held, and pushes nowhere but where it says.
+func TestGitHub(t *testing.T) {
+	g, ctx := made(t), t.Context()
+	c := *dev
+	c.Identities.GitHub = &config.GitHub{Upstreams: []string{"owner/project"}}
+	if i, err := g.GitHub(vm); i != nil || err != nil {
+		t.Errorf("%+v %v", i, err)
+	}
+	push := "https://github.com/owner/project/info/refs?service=git-receive-pack"
+	if err := g.Start(ctx, vm, &c); err != nil { // destroy still needs it, to look at the VM
+		t.Fatal(err)
+	}
+	if err := sending(inside(t, g, ""))(push, ""); err == nil || !strings.Contains(err.Error(), "403") {
+		t.Errorf("a push without a token: %v", err)
+	}
+	held := &github.Identity{Tokens: []string{"old", "new", "wide"}, InUse: "new", Bot: "the-bot", ID: 5, Upstreams: []github.Repo{{Name: "owner/project", ID: "R_up"}}, Forks: []github.Repo{{Name: "the-bot/project", ID: "R_fork"}}}
+	if err := g.KeepGitHub(vm, held); err != nil {
+		t.Fatal(err)
+	}
+	if i, err := g.GitHub(vm); err != nil || !reflect.DeepEqual(i, held) {
+		t.Errorf("%+v %v", i, err)
+	}
+	for _, c := range []*config.Sandbox{&c, nil} {
+		if err := g.Start(ctx, vm, c); err != nil {
+			t.Fatal(err)
+		}
+		err := sending(inside(t, g, ""))(push, "")
+		if err == nil || !strings.Contains(err.Error(), "only to its account's forks: the-bot/project") {
+			t.Error(err)
+		}
+	}
+	if got := Branches(vm); got != "bot/test-0a1b2c3d/" {
+		t.Error(got)
+	}
+	if err := g.Delete(ctx, vm); err != nil {
+		t.Fatal(err)
+	}
+	if i, err := g.GitHub(vm); i != nil || !errors.Is(err, vault.ErrNone) {
+		t.Errorf("once its vault is gone: %+v %v", i, err)
+	}
+	if err := g.Make(vm, "test"); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestRules(t *testing.T) {
 	c := func(f func(*config.Sandbox)) *config.Sandbox {
 		s := &config.Sandbox{Agents: config.Agents{ClaudeCode: &config.ClaudeCode{}}}
@@ -1000,7 +1047,17 @@ func TestRules(t *testing.T) {
 	if err := Check(c(write("gitlab.com"))); err != nil {
 		t.Error(err)
 	}
-	for _, bad := range []*config.Sandbox{c(write("api.anthropic.com")), c(write("192.0.2.1")), c(func(s *config.Sandbox) { s.Identities.GitHub = &config.GitHub{} })} {
+	if err := Check(c(func(s *config.Sandbox) {
+		s.Identities.GitHub = &config.GitHub{Repos: []string{"owner/other"}, Upstreams: []string{"owner/project"}}
+	})); err != nil {
+		t.Error(err)
+	}
+	for _, bad := range []*config.Sandbox{c(write("api.anthropic.com")), c(write("192.0.2.1")), c(func(s *config.Sandbox) {
+		s.Identities.GitHub = &config.GitHub{Upstreams: []string{"no repo"}}
+	}), c(func(s *config.Sandbox) {
+		s.Identities.GitHub = &config.GitHub{Upstreams: []string{"owner/project"}}
+		write("github.com")(s)
+	})} {
 		if Check(bad) == nil {
 			t.Errorf("not refused: %+v", bad)
 		}

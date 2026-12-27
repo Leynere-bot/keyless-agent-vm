@@ -70,7 +70,10 @@ func (s *Setup) code(ctx context.Context, path, verifier string) (claudecode.Cod
 				s.Say("That is not a code: copy it whole from the page")
 			}
 		case <-time.After(often):
-			code, ok, err := handedOver(path, verifier)
+			code, ok, err := handedOver(path, func(text string) (claudecode.Code, bool) { return claudecode.ReadCode(text, verifier) })
+			if ok {
+				err = os.Remove(path)
+			}
 			if err != nil || ok {
 				return code, err
 			}
@@ -80,22 +83,20 @@ func (s *Setup) code(ctx context.Context, path, verifier string) (claudecode.Cod
 
 var often = time.Second
 
-// handedOver reads the code and deletes its file. One that is not there, or not whole yet, is no error.
-func handedOver(path, verifier string) (code claudecode.Code, ok bool, err error) {
+// handedOver reads what a file of the hand-over folder holds. One that is not there, or not whole yet, is no error.
+func handedOver[T any](path string, read func(string) (T, bool)) (found T, ok bool, err error) {
 	info, err := os.Lstat(path)
 	if err != nil || !info.Mode().IsRegular() {
-		return code, false, nil //nolint:nilerr // not there yet
+		return found, false, nil //nolint:nilerr // not there yet
 	}
 	f, err := os.Open(path) //nolint:gosec // in the CLI's own hand-over folder
 	if err != nil {
-		return code, false, nil //nolint:nilerr // it may still be open where it is written
+		return found, false, nil //nolint:nilerr // it may still be open where it is written
 	}
 	b, err := io.ReadAll(io.LimitReader(f, 4096))
 	if err := errors.Join(err, f.Close()); err != nil {
-		return code, false, err
+		return found, false, err
 	}
-	if code, ok = claudecode.ReadCode(string(b), verifier); !ok {
-		return code, false, nil
-	}
-	return code, true, os.Remove(path)
+	found, ok = read(string(b))
+	return found, ok, nil
 }

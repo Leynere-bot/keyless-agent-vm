@@ -798,7 +798,7 @@ Rewritten on 2026-12-26 for Docker Sandboxes ([ADR 0001](adr/0001-runtime.md)) a
 
 ### M4 GitHub identity and agents' logins
 
-**Merged on 2026-12-25** (pull request 14): the rules of GitHub's writes in fork mode, tested against a fake GitHub. The Claude login is held and confined since 2026-12-26 (pull request 17). Left: the token as F3 settled it, and what `destroy` and `rebuild --purge` do on GitHub.
+**Merged on 2026-12-25** (pull request 14): the rules of GitHub's writes in fork mode, tested against a fake GitHub. The Claude login is held and confined since 2026-12-26 (pull request 17). The bot's token follows F3: `create` asks for it, each `start` checks what it opens and when it ends, and `destroy` waits until GitHub refuses it. Left: the look at the fork's settings at `destroy`, `rebuild --purge`, a push after a sync by hand, and the checks from a real sandbox.
 
 **Tasks**
 - [ ] GitHub as F3 settled ([ADR 0003](adr/0003-github-identity.md)): one classic token per sandbox, `public_repo` alone, made in my own session and handed over at `create` through the hand-over folder ([Isolation](#isolation)) into the keychain, its expiry read from GitHub's answers (the `github-authentication-token-expiration` header); revoked at `destroy` (a manual step `destroy` waits on, until the token returns 401), replaced the same way near its expiry, which `start` warns about a week ahead; `gh` installed with it, absent when the config has no GitHub identity; every other login GitHub accepts (cookies, a token in the URL) stripped.

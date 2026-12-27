@@ -104,7 +104,7 @@ func manager() (*sandbox.Manager, error) {
 	}
 	say := func(text string) { fmt.Fprintln(os.Stderr, text) }
 	inside := &setup.Setup{
-		VMs: r, Logins: g, Say: say, Quarantine: s.Folders.Quarantine, Handover: s.Folders.Handover,
+		VMs: r, Logins: g, Tokens: g, Client: &http.Client{}, Close: g.Stop, Say: say, Quarantine: s.Folders.Quarantine, Handover: s.Folders.Handover,
 		Authority: func(vm string) ([]byte, error) {
 			w, err := g.Way(vm)
 			return w.Cert, err
@@ -115,9 +115,10 @@ func manager() (*sandbox.Manager, error) {
 	}
 	m := &sandbox.Manager{
 		Settings: s, Dir: filepath.Join(dir, "sandboxes"), Runtime: r, Proxy: g, Transcripts: []string{".claude/projects"},
-		Prepare: inside.Prepare, Agents: inside.Agents, Accept: accept,
+		Identities: inside.GitHub, Prepare: inside.Prepare, Agents: inside.Agents, Accept: accept,
 		Undo: map[string]func(context.Context, string) error{
 			sandbox.ProxyKind:  g.Delete,
+			sandbox.GitHubKind: inside.Revoke,
 			sandbox.ClaudeKind: func(ctx context.Context, vm string) error { return g.Logout(ctx, vm, &http.Client{}) },
 		},
 		Warn: func(text string) { say("warning: " + text) },
@@ -128,7 +129,7 @@ func manager() (*sandbox.Manager, error) {
 
 // accept refuses a config that the proxy or the setup cannot honor.
 func accept(c *config.Sandbox) error {
-	_, err := setup.Read(c)
+	_, err := setup.Read(c, "", nil)
 	return errors.Join(gate.Check(c), err)
 }
 

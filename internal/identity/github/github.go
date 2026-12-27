@@ -156,10 +156,16 @@ func withoutLogin(query string) string {
 	}), "&")
 }
 
-func (g *rules) signAPI(r *http.Request) { r.Header.Set("Authorization", "Bearer "+g.Token()) }
+func (g *rules) signAPI(r *http.Request) {
+	if token := g.Token(); token != "" {
+		r.Header.Set("Authorization", "Bearer "+token)
+	}
+}
 
 func (g *rules) signGit(r *http.Request) {
-	r.Header.Set("Authorization", "Basic "+base64.StdEncoding.EncodeToString([]byte("x-access-token:"+g.Token())))
+	if token := g.Token(); token != "" {
+		r.Header.Set("Authorization", "Basic "+base64.StdEncoding.EncodeToString([]byte("x-access-token:"+token)))
+	}
 }
 
 // ask reads something from the API with the sandbox's token, for a rule that depends on it.

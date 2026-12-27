@@ -1,0 +1,488 @@
+package setup
+
+import (
+	"context"
+	"errors"
+	"io"
+	"net/http"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/Leynere/keyless-agent-vm/internal/config"
+	"github.com/Leynere/keyless-agent-vm/internal/identity/github"
+	"github.com/Leynere/keyless-agent-vm/internal/vault"
+)
+
+const vm = "kav-dev-0a1b2c3d"
+
+// site is GitHub: each token it takes, with its scopes.
+type site struct {
+	takes map[string]string
+	ends  time.Time
+	down  bool
+	mu    sync.Mutex
+	fails atomic.Int64 // how many answers from now on
+}
+
+func (s *site) RoundTrip(r *http.Request) (*http.Response, error) {
+	if s.down {
+		return nil, errors.New("no network")
+	}
+	token := strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")
+	s.mu.Lock()
+	scopes, ok := s.takes[token]
+	s.mu.Unlock()
+	status, text := http.StatusOK, map[string]string{
+		"/user": `{"login":"the-bot","id":123}`, "/user/repos": `[{"full_name":"the-bot/project","private":false,"fork":true,"owner":{"login":"the-bot"}}]`,
+		"/repos/owner/project":   `{"full_name":"owner/project","node_id":"R_up","private":false}`,
+		"/repos/the-bot/project": `{"full_name":"the-bot/project","node_id":"R_fork","private":false,"parent":{"full_name":"owner/project"}}`,
+	}[r.URL.Path]
+	if strings.HasSuffix(token, "ooo") { // of another account
+		text = map[string]string{"/user": `{"login":"the-other","id":5}`, "/user/repos": "[]"}[r.URL.Path]
+		if strings.HasPrefix(r.URL.Path, "/repos/owner/") {
+			text = `{"full_name":"owner/project","node_id":"R_up","private":false}`
+		}
+	}
+	if !ok {
+		status = http.StatusUnauthorized
+	}
+	if s.fails.Add(-1) >= 0 {
+		status = http.StatusBadGateway
+	}
+	return &http.Response{StatusCode: status, Body: io.NopCloser(strings.NewReader(text)), Request: r, Header: http.Header{
+		"X-Oauth-Scopes": {scopes}, "Github-Authentication-Token-Expiration": {s.ends.UTC().Format("2006-01-02 15:04:05 UTC")},
+	}}, nil
+}
+
+// kept is the vault, in memory.
+type kept struct {
+	i    *github.Identity
+	fail bool
+	lost bool
+}
+
+func (k *kept) GitHub(string) (*github.Identity, error) {
+	if k.lost {
+		return nil, vault.ErrNone
+	}
+	if k.i == nil {
+		return nil, nil
+	}
+	i := *k.i
+	i.Tokens = slices.Clone(k.i.Tokens)
+	return &i, nil
+}
+
+func (k *kept) KeepGitHub(_ string, i *github.Identity) error {
+	if k.fail {
+		return errors.New("the disk is full")
+	}
+	own := *i
+	own.Tokens = slices.Clone(i.Tokens)
+	k.i = &own
+	return nil
+}
+
+func token(letter string) string { return "ghp" + "_" + strings.Repeat(letter, 36) } // in parts, or it would look like a leak
+
+type hubLab struct {
+	*Setup
+	*site
+	*kept
+	said   []string
+	closed int // how many times the proxy was stopped
+	file   string
+	c      *config.Sandbox
+}
+
+func newHub(t *testing.T) *hubLab {
+	t.Helper()
+	l := &hubLab{site: &site{takes: map[string]string{token("a"): github.Scope, token("b"): github.Scope, token("w"): "public_repo, workflow"}, ends: time.Now().Add(30 * 24 * time.Hour)}, kept: &kept{}}
+	l.Setup = made(&fake{})
+	l.Close = func(context.Context, string) error { l.closed++; return nil }
+	l.Handover, l.Tokens, l.Client = t.TempDir(), l.kept, &http.Client{Transport: l.site}
+	l.Say = func(text string) { l.said = append(l.said, text) }
+	l.file = filepath.Join(l.Handover, "github-dev.txt")
+	l.c = &config.Sandbox{Name: "dev", Identities: config.Identities{GitHub: &config.GitHub{Upstreams: []string{"owner/project"}}}}
+	return l
+}
+
+func (l *hubLab) give(t *testing.T, text string) {
+	t.Helper()
+	if err := os.WriteFile(l.file, []byte(text), 0o600); err != nil {
+		t.Error(err)
+	}
+}
+
+func (l *hubLab) hub(t *testing.T) error {
+	t.Helper()
+	ctx, end := context.WithTimeout(t.Context(), 3*time.Second)
+	defer end()
+	err := l.GitHub(ctx, vm, l.c)
+	for _, text := range l.said {
+		for _, one := range []string{token("a"), token("b"), token("w"), token("x")} {
+			if strings.Contains(text, one) || err != nil && strings.Contains(err.Error(), one) {
+				t.Errorf("a token is shown: %d characters", len(text))
+			}
+		}
+	}
+	return err
+}
+
+func (l *hubLab) holds(t *testing.T, tokens ...string) {
+	t.Helper()
+	if l.i == nil || !slices.Equal(l.i.Tokens, tokens) {
+		t.Errorf("not the tokens that are to be held: %d of them", len(l.i.Tokens))
+	}
+}
+
+func (l *hubLab) gone(t *testing.T) {
+	t.Helper()
+	if _, err := os.Lstat(l.file); err == nil {
+		t.Error("the token is left in its file")
+	}
+}
+
+// GitHub is both a method of Setup and of the vault: the lab's own is Setup's.
+func (l *hubLab) GitHub(ctx context.Context, vm string, c *config.Sandbox) error {
+	return l.Setup.GitHub(ctx, vm, c)
+}
+
+func TestGitHub(t *testing.T) {
+	l := newHub(t)
+	l.c.Identities.GitHub = nil
+	if err := l.hub(t); err != nil || l.i != nil {
+		t.Errorf("with no such identity: %v", err)
+	}
+
+	// Asked for, then given: one that opens too much first, then one that nobody knows.
+	l = newHub(t)
+	l.Say = func(text string) {
+		l.said = append(l.said, text)
+		switch len(l.said) {
+		case 1:
+			l.give(t, token("w"))
+		case 2:
+			l.give(t, token("x"))
+		case 3:
+			l.give(t, "\ufeff"+token("a")+"\r\n")
+		}
+	}
+	if err := l.hub(t); err != nil || len(l.said) != 4 {
+		t.Fatalf("%v, %q", err, l.said)
+	}
+	for i, want := range []string{"tokens/new?description=dev-0a1b2c3d&scopes=public_repo\n", "workflow", "refuses", "GitHub: the-bot, with a token that ends on"} {
+		if !strings.Contains(l.said[i], want) {
+			t.Errorf("%d: %q", i, l.said[i])
+		}
+	}
+	if strings.Contains(l.said[0], "Revoke") || !strings.Contains(l.said[0], l.file) || !strings.Contains(l.said[1], "Revoke it") || !strings.Contains(l.said[3], "1 more of this sandbox still work") {
+		t.Errorf("%q", l.said)
+	}
+	l.gone(t)
+	l.holds(t, token("w"), token("a")) // the first one works, so destroy waits for its end
+	if l.i.Bot != "the-bot" || l.i.Forks[0].ID != "R_fork" || l.i.Expires.IsZero() {
+		t.Errorf("%+v", l.i.Forks)
+	}
+
+	// At each start: the one held, looked at again, then another in its place.
+	l.said = nil
+	l.Say = func(text string) { l.said = append(l.said, text) }
+	l.i.Tokens = l.i.Tokens[1:]
+	if l.i.InUse != token("a") {
+		t.Error("another token is in use")
+	}
+	if err := l.hub(t); err != nil || len(l.said) != 1 || strings.Contains(l.said[0], "evoke") || strings.Contains(l.said[0], "replace") {
+		t.Errorf("%v, %q", err, l.said)
+	}
+	l.ends = time.Now().Add(6 * 24 * time.Hour)
+	if err := l.hub(t); err != nil || !strings.Contains(l.said[1], "To replace it") {
+		t.Errorf("%v, %q", err, l.said)
+	}
+	for range 2 { // the same one twice is one
+		l.give(t, token("b"))
+		if err := l.hub(t); err != nil {
+			t.Error(err)
+		}
+		l.holds(t, token("a"), token("b"))
+		l.gone(t)
+	}
+
+	// The last one is revoked: the one before it still works.
+	delete(l.takes, token("b"))
+	if err := l.hub(t); err != nil {
+		t.Error(err)
+	}
+	l.holds(t, token("a"))
+
+	// A new one opens too much: the one before it goes on, and the new one is still to be revoked.
+	l.said = nil
+	l.give(t, token("w"))
+	if err := l.hub(t); err != nil || len(l.said) != 1 || !strings.Contains(l.said[0], "workflow") {
+		t.Errorf("%v, %q", err, l.said)
+	}
+	l.holds(t, token("a"), token("w"))
+	if l.i.InUse != token("a") || l.i.Bot != "the-bot" {
+		t.Error("the one that works is not in use")
+	}
+
+	// The new one is of an account with no fork: the same.
+	l.takes[token("o")] = github.Scope
+	l.said = nil
+	l.give(t, token("o"))
+	if err := l.hub(t); err != nil || !strings.Contains(l.said[0], "the-other") || l.i.InUse != token("a") {
+		t.Errorf("%v, %q", err, l.said)
+	}
+
+	// Those before the one that works are forgotten once they are revoked.
+	delete(l.takes, token("w"))
+	delete(l.takes, token("o"))
+	l.i.Tokens, l.said = []string{token("w"), token("o"), token("a")}, nil
+	if err := l.hub(t); err != nil || len(l.said) != 1 || strings.Contains(l.said[0], "still work") {
+		t.Errorf("%v, %q", err, l.said)
+	}
+	l.holds(t, token("a"))
+
+	// In use, then it opens more than it did, and nothing else is there: the proxy must not add it, whatever comes next.
+	l.takes[token("a")] = "repo"
+	ctx, end := context.WithCancel(t.Context())
+	if l.closed = 0; l.i.InUse != token("a") {
+		t.Error("not in use")
+	}
+	l.Say = func(string) {
+		if l.closed == 0 {
+			t.Error("its owner is asked while the proxy still adds it")
+		}
+		end()
+	}
+	if err := l.GitHub(ctx, vm, l.c); !errors.Is(err, context.Canceled) || l.i.InUse != "" {
+		t.Errorf("%v, in use: %v", err, l.i.InUse != "")
+	}
+	l.i.InUse = token("a")
+	l.Close = func(context.Context, string) error { return errors.New("it runs on") }
+	l.Say = func(string) { t.Error("asked all the same") }
+	if err := l.hub(t); err == nil || !strings.Contains(err.Error(), "it runs on") {
+		t.Error(err)
+	}
+}
+
+func TestOddFile(t *testing.T) {
+	l := newHub(t)
+	l.Say = func(text string) {
+		l.said = append(l.said, text)
+		switch len(l.said) {
+		case 1:
+			l.give(t, "token: "+token("a"))
+		case 2:
+			time.AfterFunc(20*time.Millisecond, func() { l.give(t, token("a")) })
+		}
+	}
+	if err := l.hub(t); err != nil || len(l.said) != 3 || !strings.Contains(l.said[1], "does not hold a GitHub token alone") {
+		t.Errorf("%v, %q", err, l.said)
+	}
+}
+
+// Before a proxy that starts with no config, only a token that GitHub refuses is forgotten.
+func TestForget(t *testing.T) {
+	l := newHub(t)
+	if err := l.GitHub(t.Context(), vm, nil); err != nil || l.i != nil {
+		t.Errorf("with none: %v", err)
+	}
+	l.i = &github.Identity{Tokens: []string{token("x"), token("a")}, InUse: token("a")}
+	l.give(t, token("b"))
+	for _, down := range []bool{false, true} {
+		l.down = down
+		if err := l.GitHub(t.Context(), vm, nil); err != nil || l.i.InUse != token("a") {
+			t.Errorf("one that works, no network: %v: %v", down, err)
+		}
+	}
+	l.holds(t, token("x"), token("a"))
+	l.down = false
+	delete(l.takes, token("a"))
+	if err := l.GitHub(t.Context(), vm, nil); err != nil || l.i.InUse != "" || len(l.said) != 0 {
+		t.Errorf("%v, %q", err, l.said)
+	}
+	l.holds(t, token("x"))
+}
+
+func TestGitHubFails(t *testing.T) {
+	defer func(before time.Duration) { again = before }(again)
+	again = time.Millisecond
+	// At create, the token that was given is not lost: it is tried until GitHub answers, and its owner is told once.
+	l := newHub(t)
+	l.fails.Store(5)
+	l.give(t, token("a"))
+	if err := l.hub(t); err != nil || len(l.said) != 2 || !strings.Contains(l.said[0], "502") || !strings.Contains(l.said[0], "tried again") {
+		t.Errorf("%v, %q", err, l.said)
+	}
+	l.gone(t)
+	l.holds(t, token("a"))
+
+	// Later, start fails, and says all that it found.
+	l.said = nil
+	l.takes[token("o")] = github.Scope
+	delete(l.takes, token("a"))
+	l.i.Tokens = []string{token("o"), token("w")}
+	if err := l.hub(t); err == nil || !strings.Contains(err.Error(), "the-other") || len(l.said) != 1 || !strings.Contains(l.said[0], "Revoke it") {
+		t.Errorf("%v, %q", err, l.said)
+	}
+	l.holds(t, token("o"), token("w"))
+
+	// Its owner is asked for another one, and that one meets an error: it is tried again too.
+	l = newHub(t)
+	l.i = &github.Identity{Tokens: []string{token("w")}, InUse: token("w")}
+	l.Say = func(text string) {
+		if l.said = append(l.said, text); len(l.said) == 1 {
+			l.fails.Store(1)
+			l.give(t, token("a"))
+		}
+	}
+	if err := l.hub(t); err != nil || l.i.InUse != token("a") {
+		t.Errorf("%v, %q", err, l.said)
+	}
+
+	// The new one meets an error, and the one before it works: nobody is told to revoke the new one.
+	l = newHub(t)
+	l.i = &github.Identity{Tokens: []string{token("a")}, InUse: token("a")}
+	l.give(t, token("b"))
+	l.fails.Store(1)
+	if err := l.hub(t); err != nil || len(l.said) != 1 || strings.Contains(l.said[0], "evoke") || !strings.Contains(l.said[0], "start again") || l.i.InUse != token("a") {
+		t.Errorf("%v, %q", err, l.said)
+	}
+	l.holds(t, token("a"), token("b"))
+
+	l = newHub(t)
+	l.fail = true
+	l.give(t, token("a"))
+	if err := l.hub(t); err == nil {
+		t.Error("goes on with a token that is not held")
+	}
+	if _, err := os.Lstat(l.file); err != nil {
+		t.Error("a token is lost while it still works")
+	}
+	l = newHub(t)
+	ctx, end := context.WithCancel(t.Context())
+	l.Say = func(string) { end() }
+	if err := l.GitHub(ctx, vm, l.c); !errors.Is(err, context.Canceled) {
+		t.Errorf("interrupted: %v", err)
+	}
+	l = newHub(t)
+	l.c.Identities.GitHub.Upstreams = []string{"owner/none"}
+	l.give(t, token("a"))
+	if err := l.hub(t); err == nil {
+		t.Error("goes on without an upstream")
+	}
+}
+
+// A file that is there and that nothing can be read from may hold a token.
+func TestClosedFile(t *testing.T) {
+	l := newHub(t)
+	if err := os.Mkdir(l.file, 0o700); err != nil { // stands for one whose access rules refuse this account
+		t.Fatal(err)
+	}
+	if err := l.Revoke(t.Context(), vm); err == nil || !strings.Contains(err.Error(), l.file) {
+		t.Errorf("destroy goes on: %v", err)
+	}
+	l.Say = func(text string) {
+		if l.said = append(l.said, text); len(l.said) == 2 {
+			if err := os.Remove(l.file); err != nil {
+				t.Error(err)
+			}
+			l.give(t, token("a"))
+		}
+	}
+	if err := l.hub(t); err != nil || len(l.said) != 3 || !strings.Contains(l.said[1], "cannot be read") {
+		t.Errorf("%v, %q", err, l.said)
+	}
+}
+
+func TestRevoke(t *testing.T) {
+	l := newHub(t)
+	if err := l.Revoke(t.Context(), vm); err != nil || len(l.said) != 0 {
+		t.Errorf("with none: %v", err)
+	}
+	l.i = &github.Identity{Tokens: []string{token("a"), token("w"), token("x")}, InUse: token("a")}
+	l.give(t, token("b")) // never tried
+	l.Say = func(text string) {
+		if strings.Contains(text, "is to be revoked too") {
+			return
+		}
+		l.said = append(l.said, text)
+		l.fails.Store(2)
+		time.AfterFunc(10*time.Millisecond, func() { // its owner revokes them in no order
+			l.mu.Lock()
+			defer l.mu.Unlock()
+			delete(l.takes, []string{token("w"), token("b"), token("a")}[len(l.said)-1])
+		})
+	}
+	if err := l.Revoke(t.Context(), vm); err != nil || len(l.said) != 3 {
+		t.Fatalf("%v, %q", err, l.said)
+	}
+	for i, want := range []string{"3 left", "2 left", "1 left"} {
+		if !strings.Contains(l.said[i], want) || !strings.Contains(l.said[i], "dev-0a1b2c3d") {
+			t.Errorf("%q", l.said[i])
+		}
+	}
+	l.holds(t)
+	l.gone(t)
+
+	l = newHub(t)
+	l.give(t, "token: "+token("a"))
+	if err := l.Revoke(t.Context(), vm); err == nil || !strings.Contains(err.Error(), l.file) || strings.Contains(err.Error(), token("a")) {
+		t.Errorf("a token among other words: %v", err)
+	}
+	if _, err := os.Lstat(l.file); err != nil {
+		t.Error("its file is deleted")
+	}
+
+	l = newHub(t)
+	l.i = &github.Identity{Tokens: []string{token("a")}}
+	l.down = true
+	if err := l.Revoke(t.Context(), vm); err == nil {
+		t.Error("revoked with no network")
+	}
+	l.down = false
+	defer func(before time.Duration) { revoking = before }(revoking)
+	revoking = 20 * time.Millisecond
+	if err := l.Revoke(t.Context(), vm); err == nil {
+		t.Error("a token that its owner never revokes")
+	}
+	l.holds(t, token("a"))
+	l.lost, l.said = true, nil
+	if err := l.Revoke(t.Context(), vm); err == nil || !strings.Contains(err.Error(), "dev-0a1b2c3d") || !strings.Contains(err.Error(), l.file) {
+		t.Errorf("its vault is gone: %v, %q", err, l.said)
+	}
+}
+
+func TestPrepareGitHub(t *testing.T) {
+	l := newHub(t)
+	f := &fake{}
+	l.VMs = f
+	l.c.Agents.ClaudeCode = &config.ClaudeCode{}
+	if err := l.Prepare(t.Context(), vm, l.c); err == nil || len(f.calls) != 0 {
+		t.Errorf("with no token: %v", err)
+	}
+	l.i = &github.Identity{Tokens: []string{token("a")}, InUse: token("a"), Bot: "the-bot", ID: 123, Upstreams: []github.Repo{{Name: "owner/project"}}, Forks: []github.Repo{{Name: "the-bot/project"}}}
+	if err := l.Prepare(t.Context(), vm, l.c); err != nil || len(f.calls) != 3 || !strings.HasSuffix(f.calls[1], " the-bot 123+the-bot@users.noreply.github.com") {
+		t.Errorf("%v, %d calls", err, len(f.calls))
+	}
+	if strings.Contains(strings.Join(f.calls, " "), token("a")) {
+		t.Error("the VM gets the token")
+	}
+	text := string(instructions(l.c, []byte("my rules"), vm, l.i))
+	for _, want := range []string{"`the-bot`", "`owner/project`: work from its `main`, push to its fork `the-bot/project`", "git push fork HEAD:refs/heads/bot/dev-0a1b2c3d/<topic>", "sync it.\n\nmy rules"} {
+		if !strings.Contains(text, want) {
+			t.Errorf("no %q in %s", want, text)
+		}
+	}
+	f.fail = "cli/cli"
+	if err := l.Prepare(t.Context(), vm, l.c); err == nil {
+		t.Error("goes on without gh")
+	}
+}

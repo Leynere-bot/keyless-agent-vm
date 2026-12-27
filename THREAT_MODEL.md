@@ -65,14 +65,14 @@ An AI coding agent is root in a VM. It reads web pages, issues and repos, so **I
 | C10 | An attacker's account reached with a login they hand to the agent | Every login sent from inside is removed on the identities' hosts and the agents' providers. The sign-in to Claude passes with the code that I just gave, and no other. On hosts of `network.write`, only `git`'s fetch passes. Elsewhere, reads only | M3, M4 |
 | C11 | My accounts, or an organization's data, used through the Claude login | The proxy adds it only to Claude Code's own calls and remote control's, and refuses connectors, cloud sessions and my other sessions. No repo or data of that organization enters a sandbox | Seen in F2; M4 |
 | C12 | An agent taken over in one sandbox instructing another, or a session of mine | Every sandbox and my own sessions refuse messages from other sessions; the tools are denied, and the proxy refuses the calls | The proxy's refusal seen in F2, the one on the receiving side not shown; M4, M6 |
-| C13 | A credential left behind by a `destroy` that failed | A manifest written before each resource is made; `destroy` runs again from it | M2, M4 |
+| C13 | A credential left behind by a `destroy` that failed | A manifest written before each resource is made; `destroy` runs again from it, and ends only once the GitHub token is refused: its owner alone can revoke it. `--force` goes on without, and says which one may still work | M2, M4 |
 | C14 | A sandbox, or the CLI's account, in doubt | `rebuild` with new identities; for the account, a recovery of its own: account made again, credentials rotated, the bot's tokens revoked | M2; recovery: [Isolation](docs/plan.md#isolation) |
 
 ### GitHub
 
 | # | Threat | Control | State |
 |---|---|---|---|
-| C15 | A push to `main`, or a change to the rules or settings | The bot has no role on the repos it works on in the MVP (D15) | In place here; GitHub's refusal seen in F3, for `main` and the settings |
+| C15 | A push to `main`, or a change to the rules or settings | The bot has no role on the repos it works on in the MVP (D15): `create` and each `start` refuse a token that shows one | In place here; GitHub's refusal seen in F3, for `main` and the settings |
 | C16 | Another branch pushed to, moved or deleted | Pushes only under `bot/<name>-<id>/`, read by the proxy in what `git` sends | M4 |
 | C17 | My comments or descriptions edited, so that an agent obeys text I did not write | No role, so GitHub refuses it. Agents follow only what I wrote and nobody else edited | In place here ([AGENTS.md](AGENTS.md)); GitHub's refusal seen in F3 |
 | C18 | The bot approving or merging, or pushing after my approval | No role; my review required, dismissed by a push; merges and approvals refused by the proxy; my merge pinned to the commit I read | Rules in place; M4, M7 |
