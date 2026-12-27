@@ -1,0 +1,241 @@
+// Package scripts holds the tests of the scripts of this folder.
+package scripts
+
+import (
+	"encoding/base64"
+	"encoding/binary"
+	"errors"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"net/netip"
+	"os"
+	"os/exec"
+	"strings"
+	"sync/atomic"
+	"syscall"
+	"testing"
+	"time"
+)
+
+func powershell(t *testing.T, args ...string) (string, int) {
+	t.Helper()
+	out, err := exec.Command("powershell.exe", append([]string{"-NoProfile", "-ExecutionPolicy", "Bypass"}, args...)...).CombinedOutput() //nolint:gosec // the arguments are this test's
+	var exit *exec.ExitError
+	if err != nil && !errors.As(err, &exit) {
+		t.Fatal(err)
+	}
+	code := 0
+	if exit != nil {
+		code = exit.ExitCode()
+	}
+	return string(out), code
+}
+
+func protections(t *testing.T, action string) (string, int) {
+	t.Helper()
+	out, code := powershell(t, "-File", "windows-protections.ps1", action)
+	t.Logf("%s, exit %d:\n%s", action, code, out)
+	return out, code
+}
+
+// settings reads what the script changes without the script.
+func settings(t *testing.T) string {
+	t.Helper()
+	out, _ := powershell(t, "-Command", `$ErrorActionPreference = 'SilentlyContinue'
+"rules: " + @(Get-NetFirewallRule -Name 'keyless-agent-vm*').Count
+"quic: " + (Get-SmbClientConfiguration).EnableSMBQUIC
+"webclient: " + (Get-Service WebClient).StartType
+"ntlm: " + (Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Control\Lsa\MSV1_0').RestrictSendingNTLMTraffic
+"kept: " + (Test-Path 'HKLM:\SOFTWARE\keyless-agent-vm\windows-protections')`)
+	return out
+}
+
+func TestCheckChangesNothing(t *testing.T) {
+	before := settings(t)
+	out, code := protections(t, "check")
+	if code != 0 && code != 1 {
+		t.Errorf("check ended with %d", code)
+	}
+	if n := strings.Count("\n"+out, "\non ") + strings.Count("\n"+out, "\nOFF "); n != 4 {
+		t.Errorf("check does not say the state of the 4 protections:\n%s", out)
+	}
+	if after := settings(t); after != before {
+		t.Errorf("before:\n%s\nafter:\n%s", before, after)
+	}
+}
+
+// The rest changes the machine: only on one that GitHub throws away.
+func TestApplyThenUndo(t *testing.T) {
+	if os.Getenv("GITHUB_ACTIONS") != "true" {
+		t.Skip("it changes the settings of Windows: only in CI")
+	}
+	if out, code := powershell(t, "-Command", "Set-NetFirewallProfile -All -Enabled True"); code != 0 {
+		t.Fatal(out)
+	}
+	before := settings(t)
+	t.Cleanup(func() { protections(t, "undo") })
+
+	if refused(t, "203.0.113.1:445") {
+		t.Error("port 445 to the internet is refused before apply: this test would show nothing")
+	}
+	for range 2 { // the second one must not replace what the first one kept
+		if out, code := protections(t, "apply"); code != 0 || strings.Contains(out, "OFF") {
+			t.Fatalf("apply ended with %d:\n%s", code, out)
+		}
+	}
+	if out, code := protections(t, "check"); code != 0 || strings.Contains(out, "OFF") {
+		t.Errorf("check after apply ended with %d:\n%s", code, out)
+	}
+	for _, address := range []string{"203.0.113.1:445", "203.0.113.1:139"} {
+		if !refused(t, address) {
+			t.Errorf("%s is not refused", address)
+		}
+	}
+	// This machine, a local network, and the rest of the internet's ports stay open.
+	local := netip.MustParsePrefix("10.0.0.0/8").Addr().Next().String()
+	for _, address := range []string{"127.0.0.1:445", local + ":445", "203.0.113.1:443"} {
+		if refused(t, address) {
+			t.Errorf("%s is refused too", address)
+		}
+	}
+
+	// The log only: the login still goes out. Then its control, the value that refuses it.
+	if !login(t) {
+		t.Error("a login with NTLM no longer goes out after apply")
+	}
+	for try := 1; ; try++ { // the log is written a little later
+		out, _ := protections(t, "check")
+		if strings.Contains(out, "127.0.0.1") {
+			break
+		}
+		if try == 5 {
+			t.Errorf("the login is not in the log:\n%s", out)
+			break
+		}
+		time.Sleep(2 * time.Second)
+	}
+	setNTLM(t, "2")
+	if login(t) {
+		t.Error("a login with NTLM goes out with the value 2: the values are not what the script says")
+	}
+	if out, code := protections(t, "check"); code != 0 || !strings.Contains(out, "are blocked") {
+		t.Errorf("check with the value 2 ended with %d:\n%s", code, out)
+	}
+
+	// undo leaves what was changed since.
+	if out, code := protections(t, "undo"); code != 0 || !strings.Contains(out, "Left as it is") {
+		t.Errorf("undo ended with %d:\n%s", code, out)
+	}
+	if after := settings(t); !strings.Contains(after, "ntlm: 2") {
+		t.Errorf("undo changed a value that is not its own:\n%s", after)
+	}
+	powershell(t, "-Command", `Remove-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Control\Lsa\MSV1_0' RestrictSendingNTLMTraffic`)
+	if after := settings(t); after != before {
+		t.Errorf("before:\n%s\nafter apply and undo, but for NTLM:\n%s", before, after)
+	}
+
+	// A value that was there before apply is not its own either, and a second undo has nothing to do.
+	setNTLM(t, "1")
+	before = settings(t)
+	for _, action := range []string{"apply", "undo", "undo"} {
+		if out, code := protections(t, action); code != 0 {
+			t.Errorf("%s ended with %d:\n%s", action, code, out)
+		}
+	}
+	if after := settings(t); after != before {
+		t.Errorf("before:\n%s\nafter apply and undo:\n%s", before, after)
+	}
+
+	// From nothing to nothing, with the rule changed in between.
+	powershell(t, "-Command", `Remove-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Control\Lsa\MSV1_0' RestrictSendingNTLMTraffic`)
+	before = settings(t)
+	protections(t, "apply")
+	powershell(t, "-Command", "Disable-NetFirewallRule -Name keyless-agent-vm-no-smb-to-internet")
+	if out, code := protections(t, "check"); code != 1 || !strings.Contains(out, "the rule was changed") {
+		t.Errorf("check with the rule off ended with %d:\n%s", code, out)
+	}
+	protections(t, "undo")
+	if after := settings(t); after != before {
+		t.Errorf("before:\n%s\nafter apply and undo:\n%s", before, after)
+	}
+}
+
+func setNTLM(t *testing.T, value string) {
+	t.Helper()
+	if out, code := powershell(t, "-Command", `Set-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Control\Lsa\MSV1_0' RestrictSendingNTLMTraffic `+value); code != 0 {
+		t.Fatal(out)
+	}
+}
+
+// refused says if the firewall of this machine refused the connection, which is not the same as nobody answering.
+func refused(t *testing.T, address string) bool {
+	t.Helper()
+	c, err := net.DialTimeout("tcp", address, 3*time.Second)
+	if err == nil {
+		_ = c.Close()
+	}
+	return errors.Is(err, syscall.WSAEACCES)
+}
+
+func TestLoginSeesNTLM(t *testing.T) {
+	if os.Getenv("GITHUB_ACTIONS") == "true" {
+		t.Skip("TestApplyThenUndo does it")
+	}
+	if !login(t) {
+		t.Skip("NTLM is refused on this machine")
+	}
+}
+
+// login has Windows sign in with NTLM, as an invented user, to a server of this test, and says if the answer to the
+// server's challenge came: it is what can be cracked.
+func login(t *testing.T) bool {
+	t.Helper()
+	var answered atomic.Bool
+	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		b, err := base64.StdEncoding.DecodeString(strings.TrimPrefix(r.Header.Get("Authorization"), "NTLM "))
+		if err == nil && len(b) > 12 && string(b[:8]) == "NTLMSSP\x00" {
+			switch binary.LittleEndian.Uint32(b[8:]) {
+			case 1:
+				w.Header().Set("WWW-Authenticate", "NTLM "+base64.StdEncoding.EncodeToString(challenge()))
+				w.WriteHeader(http.StatusUnauthorized)
+				return
+			case 3:
+				answered.Store(true)
+				return
+			}
+		}
+		w.Header().Set("WWW-Authenticate", "NTLM")
+		w.WriteHeader(http.StatusUnauthorized)
+	}))
+	defer s.Close()
+	out, _ := powershell(t, "-Command", `$c = New-Object System.Management.Automation.PSCredential('nobody', (ConvertTo-SecureString 'invented' -AsPlainText -Force))
+try { (Invoke-WebRequest -UseBasicParsing -TimeoutSec 20 -Credential $c '`+s.URL+`').StatusCode } catch { $_.Exception.Message }`)
+	t.Logf("login: answered %t, %s", answered.Load(), strings.TrimSpace(out))
+	return answered.Load()
+}
+
+// challenge is one that Windows answers (CHALLENGE_MESSAGE in MS-NLMP), from a server named T.
+func challenge() []byte {
+	name := []byte{'T', 0}
+	info := append([]byte{2, 0, 2, 0}, name...) // its domain, then its name, then the end
+	info = append(append(info, 1, 0, 2, 0), name...)
+	info = append(info, 0, 0, 0, 0)
+
+	b := make([]byte, 56)
+	copy(b, "NTLMSSP\x00")
+	field := func(at int, content []byte) {
+		n := uint16(len(content)) //nolint:gosec // a few bytes
+		binary.LittleEndian.PutUint16(b[at:], n)
+		binary.LittleEndian.PutUint16(b[at+2:], n)
+		binary.LittleEndian.PutUint32(b[at+4:], uint32(len(b))) //nolint:gosec // the same
+		b = append(b, content...)
+	}
+	binary.LittleEndian.PutUint32(b[8:], 2)
+	binary.LittleEndian.PutUint32(b[20:], 0xe28a8215) // what a Windows server sends
+	copy(b[24:], "testtest")
+	copy(b[48:], []byte{10, 0, 0, 0, 0, 0, 0, 15}) // the version
+	field(12, name)
+	field(40, info)
+	return b
+}
