@@ -8,6 +8,8 @@
 
 42 rows: 40 passed, 1 failed (G5, the check itself), 1 was not run (T1, seen in [the run before](#the-run-before)). E1 and E1c were made by hand, after the run.
 
+A [second full run](2026-12-27-second-full-run.md) followed the same day: G5 passed, and the secrets were searched again after the work.
+
 ## How to do it again
 
 It takes a scratch repo where the bot has no role, the bot's fork of it (synced first), and a sandbox whose config has `network.mode: restricted`, an empty `network.write`, `identities.github` in fork mode with the scratch repo as its upstream, and one invented value in the forbidden values.

@@ -6,7 +6,7 @@
 - **Versions**: Windows 11, Docker Sandboxes (`sbx`) 0.57.0
 - **Run by**: me, with the repo's own tests, on an empty sandbox made for them
 
-5 rows, 5 passed.
+5 rows, 5 passed. `create` and `start` were seen making this check in the [second full run](2026-12-27-second-full-run.md), the same day.
 
 ## How to do it again
 
