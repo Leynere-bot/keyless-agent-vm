@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"net/http"
 	"os"
 	"path/filepath"
 	goruntime "runtime"
@@ -34,6 +35,8 @@ type world struct {
 	Kit            string   // what a VM is made from, instead of what was asked
 	Digest         string   // and its digest
 	Noise          string   // written after each answer in JSON
+	Says           string   // what the VM answers to the tries of Escape
+	Visits         bool     // and whether they reach this machine
 }
 
 type fakeVM struct {
@@ -218,6 +221,16 @@ func play(dir string, args []string) int {
 			}
 		case "false":
 			return 1
+		case "sh":
+			if w.Visits {
+				i := slices.IndexFunc(command, func(a string) bool { return strings.HasPrefix(a, "--noproxy * http://host.docker.internal:") })
+				_, page, _ := strings.Cut(command[i], "http://host.docker.internal")
+				a, err := http.Get("http://127.0.0.1" + page) //nolint:gosec // the page of the test itself
+				if err != nil || a.Body.Close() != nil {
+					panic(err)
+				}
+			}
+			fmt.Print(cmp.Or(w.Says, "done\n"))
 		default:
 			fmt.Fprintf(os.Stderr, "executable file `%s` not found in $PATH: No such file or directory\n", command[0])
 			return 127

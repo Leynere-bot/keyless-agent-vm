@@ -121,6 +121,7 @@ func manager() (*sandbox.Manager, error) {
 			sandbox.GitHubKind: inside.Revoke,
 			sandbox.ClaudeKind: func(ctx context.Context, vm string, _ bool) error { return g.Logout(ctx, vm, &http.Client{}) },
 		},
+		VPNs: sandbox.VPNs,
 		Warn: func(text string) { say("warning: " + text) },
 	}
 	m.Patience.Start, m.Patience.Check, m.Patience.Collect, m.Patience.Stop = 3*time.Minute, 3*time.Minute, 10*time.Minute, 3*time.Minute // a proxy may take 75 s to stop

@@ -139,6 +139,10 @@ func (f *fake) Audit(ctx context.Context, _ string) error {
 	return errors.Join(f.hang(ctx, "audit"), f.call("audit"), f.broken)
 }
 
+func (f *fake) Escape(ctx context.Context, _ string) error {
+	return errors.Join(f.hang(ctx, "escape"), f.call("escape"))
+}
+
 // door is the proxies of the fake.
 type door struct{ *fake }
 
@@ -684,7 +688,7 @@ func TestHangs(t *testing.T) {
 
 // Nor does one that never starts, or never stops.
 func TestHangingRuntime(t *testing.T) {
-	for _, call := range []string{"start", "audit", "stop"} {
+	for _, call := range []string{"start", "audit", "escape", "stop"} {
 		l, ctx := newLab(t), t.Context()
 		if err := errors.Join(l.Manager.Create(ctx, "dev"), l.Manager.Stop(ctx, "dev")); err != nil {
 			t.Fatal(err)
@@ -1069,8 +1073,8 @@ func TestProxyFollowsTheVM(t *testing.T) {
 	prepared := 0
 	l.Prepare = func(_ context.Context, _ string, c *config.Sandbox) error {
 		prepared++
-		if c.Name != "dev" || l.calls[len(l.calls)-1] != "audit" {
-			t.Errorf("not prepared right after the audit, or from another config: %v", l.calls)
+		if c.Name != "dev" || l.calls[len(l.calls)-1] != "escape" {
+			t.Errorf("not prepared right after the audit and the tries, or from another config: %v", l.calls)
 		}
 		return l.call("prepare")
 	}

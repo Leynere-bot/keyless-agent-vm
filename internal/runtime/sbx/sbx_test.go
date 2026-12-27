@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"math/rand/v2"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -50,7 +51,9 @@ func stand(t *testing.T) (*Runtime, string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	return &Runtime{self, filepath.Join(dir, "run"), func(string) (Way, error) { return Way{8099, password}, nil }}, dir
+	return &Runtime{self, filepath.Join(dir, "run"), func(string) (Way, error) { return Way{8099, password}, nil }, func(context.Context, string, string) ([]netip.Addr, error) {
+		return []netip.Addr{netip.MustParseAddr("203.0.113.1"), netip.MustParseAddr("203.0.113.2"), netip.MustParseAddr("2001:db8::1")}, nil
+	}}, dir
 }
 
 func change(dir string, f func(*world)) {
@@ -85,6 +88,7 @@ func contract(t *testing.T, r *Runtime) {
 	must(r.Create(ctx, vm, c))
 	state(runtime.Running)
 	must(r.Audit(ctx, vm))
+	must(r.Escape(ctx, vm))
 	if r.Create(ctx, vm, c) == nil {
 		t.Fatal("the same VM was made twice")
 	}
@@ -113,6 +117,7 @@ func contract(t *testing.T, r *Runtime) {
 	must(r.Start(ctx, vm))
 	state(runtime.Running)
 	must(r.Audit(ctx, vm))
+	must(r.Escape(ctx, vm))
 	must(r.Delete(ctx, vm))
 	state("")
 	must(r.Delete(ctx, vm))

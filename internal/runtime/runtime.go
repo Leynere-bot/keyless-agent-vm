@@ -32,6 +32,8 @@ type Runtime interface {
 	// Audit reads from outside the VM what it shares with my machine and where its traffic goes, and refuses any
 	// difference with what Create made.
 	Audit(ctx context.Context, vm string) error
+	// Escape has a running VM try to reach the internet and my machine without its proxy, and fails if it can.
+	Escape(ctx context.Context, vm string) error
 	// Run runs a command as the agent's user in a running VM, each argument passed as it is, and fails if it does. What it
 	// writes comes from the VM: it is hostile.
 	Run(ctx context.Context, vm string, in io.Reader, out io.Writer, command ...string) error

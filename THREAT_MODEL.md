@@ -49,7 +49,7 @@ An AI coding agent is root in a VM. It reads web pages, issues and repos, so **I
 | # | Threat | Control | State |
 |---|---|---|---|
 | C1 | My files and keys read from the VM | A separate VM, no mount of a folder of mine, no key or login copied in | Seen in F1; checked at each start: M6 |
-| C2 | My machine, my local network or another sandbox reached, directly or through the proxy | The runtime's rules leave the VM one port, its own of the proxy, in open mode too. The proxy refuses my side's addresses, named or resolved, my public IPv4 and IPv6 prefixes included. LLMNR, NetBIOS, mDNS and WPAD off on my machine | Runtime's rules seen in F1. [Shown on 2026-12-27](docs/evidence/2026-12-27-first-full-run.md) for the host's loopback and one private address refused by the proxy; the rest: M3 |
+| C2 | My machine, my local network or another sandbox reached, directly or through the proxy | The runtime's rules leave the VM one port, its own of the proxy, in open mode too. The proxy refuses my side's addresses, named or resolved, my public IPv4 and IPv6 prefixes included. LLMNR, NetBIOS, mDNS and WPAD off on my machine | Runtime's rules seen in F1. [Shown on 2026-12-27](docs/evidence/2026-12-27-first-full-run.md) for the host's loopback and one private address refused by the proxy. Every way around it tried at each `create` and `start` (M6), not yet seen on a real sandbox; the rest: M3 |
 | C3 | Something of my machine shared by the runtime: SSH agent, skills store | Turned off, and read again from outside the VM at each `create` and `start`, and before each terminal or `cp`; the runtime's version pinned | Seen in F1; self-test: M6 |
 | C4 | My machine written, or agent code run on it, through `cp` | The CLI reads a stream itself and writes only what passes: no link, no path outside, no `.git` entry or bare repository, no file Windows acts on when its folder opens; names normalized first | M2 |
 | C5 | Agent-written code reaching my keys, my password manager or the bot account | The CLI runs under its own account, in its own session, from attested binaries that account cannot replace. The repo's hooks, tasks and tools never run under mine. The bot never signs in there. What lands in the quarantine is read with my own script | Account in place; M2, F5, M7 |
@@ -149,7 +149,7 @@ Said plainly, so that nobody counts on it.
 | N22 | A gap in how the proxy reads GitHub's GraphQL: a mutation taken for a query, or tied to an upstream by mistake |
 | N23 | A dependency compromised upstream, beyond what `govulncheck` and few dependencies catch |
 | N24 | A new version of `sbx` adding its Docker login to requests from inside: 0.57.0 does not |
-| N25 | Hosts reachable only through a VPN of my machine, if one is up: the proxy refuses addresses by type, not by route |
+| N25 | Hosts reachable only through a VPN of my machine, if one is up: the proxy refuses addresses by type, not by route. `create` and `start` only warn, and one that comes up later, or that shows no network interface, is not seen |
 | N26 | Whatever trusts my public IP alone trusts the sandboxes too |
 | N27 | What a file copied out does once I open it |
 | N28 | A secret I put in an agent's setup folder: readable inside. The CLI only refuses the agents' login files |
