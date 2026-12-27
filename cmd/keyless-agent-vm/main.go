@@ -29,7 +29,8 @@ const usage = `usage:
   keyless-agent-vm stop <name>               its disk is kept
   keyless-agent-vm start <name>              with its config as it is now, but its resources: rebuild changes those
   keyless-agent-vm resume <name>             open its network again, after a forbidden value closed it
-  keyless-agent-vm rebuild [--force] <name>  destroy, then create
+  keyless-agent-vm rebuild [--force] [--purge] <name>
+                                             destroy, then create. --purge: also delete the branches that it pushed, and close their pull requests
   keyless-agent-vm destroy [--force] <name>  it waits until its GitHub tokens are revoked, but with --force
                                              --force: even with unpushed work, without its transcripts, or with a login that still works
   keyless-agent-vm check <file>...           check sandbox configs (<name>.yaml) and the CLI's settings (settings.yaml)
@@ -84,12 +85,14 @@ func run(args []string, out io.Writer) error {
 
 // parse gives what a command does, or nil when it is not written as usage says.
 func parse(command string, args []string) func(context.Context, commands, io.Writer) error {
-	force := false
-	if command == "destroy" || command == "rebuild" {
+	option := func(name string, of ...string) bool {
 		n := len(args)
-		args = slices.DeleteFunc(slices.Clone(args), func(a string) bool { return a == "--force" })
-		force = len(args) < n
+		if slices.Contains(of, command) {
+			args = slices.DeleteFunc(slices.Clone(args), func(a string) bool { return a == name })
+		}
+		return len(args) < n
 	}
+	force, purge := option("--force", "destroy", "rebuild"), option("--purge", "rebuild")
 	if command != "cp" && slices.ContainsFunc(args, func(a string) bool { return strings.HasPrefix(a, "-") }) {
 		return nil
 	}
@@ -128,7 +131,7 @@ func parse(command string, args []string) func(context.Context, commands, io.Wri
 	case "destroy":
 		return does(func(ctx context.Context, m commands) error { return m.Destroy(ctx, name, force) }, "destroyed")
 	case "rebuild":
-		return does(func(ctx context.Context, m commands) error { return m.Rebuild(ctx, name, force) }, "made again")
+		return does(func(ctx context.Context, m commands) error { return m.Rebuild(ctx, name, force, purge) }, "made again")
 	}
 	return nil
 }

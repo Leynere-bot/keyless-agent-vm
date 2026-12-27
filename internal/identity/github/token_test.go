@@ -20,6 +20,7 @@ type hub struct {
 	answers         map[string]string
 	status          map[string]int
 	down            bool
+	anybody         bool // reads without a login
 }
 
 func (h *hub) RoundTrip(r *http.Request) (*http.Response, error) {
@@ -32,7 +33,7 @@ func (h *hub) RoundTrip(r *http.Request) (*http.Response, error) {
 	path := r.URL.RequestURI()
 	status, text := http.StatusOK, h.answers[path]
 	switch {
-	case r.Header.Get("Authorization") != "Bearer "+works:
+	case r.Header.Get("Authorization") != "Bearer "+works && (!h.anybody || r.Header.Get("Authorization") != ""):
 		status = http.StatusUnauthorized
 	case h.status[path] != 0:
 		status = h.status[path]

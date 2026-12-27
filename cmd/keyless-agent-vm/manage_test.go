@@ -43,8 +43,10 @@ func (s *said) Terminal(_ context.Context, n string, c ...string) error {
 	return s.call("shell", n, len(c))
 }
 func (s *said) Destroy(_ context.Context, n string, f bool) error { return s.call("destroy", n, f) }
-func (s *said) Rebuild(_ context.Context, n string, f bool) error { return s.call("rebuild", n, f) }
-func (s *said) CopyIn(_ context.Context, n, f string) error       { return s.call("in", n, f) }
+func (s *said) Rebuild(_ context.Context, n string, f, p bool) error {
+	return s.call("rebuild", n, f, p)
+}
+func (s *said) CopyIn(_ context.Context, n, f string) error { return s.call("in", n, f) }
 func (s *said) CopyOut(_ context.Context, n, p string) (string, error) {
 	return "/quarantine/x", s.call("out", n, p)
 }
@@ -64,8 +66,10 @@ func TestParse(t *testing.T) {
 		{"destroy dev", "destroy dev false", "destroyed"},
 		{"destroy --force dev", "destroy dev true", "destroyed"},
 		{"destroy dev --force", "destroy dev true", "destroyed"},
-		{"rebuild dev", "rebuild dev false", "made again"},
-		{"rebuild --force dev", "rebuild dev true", "made again"},
+		{"rebuild dev", "rebuild dev false false", "made again"},
+		{"rebuild --force dev", "rebuild dev true false", "made again"},
+		{"rebuild --purge dev", "rebuild dev false true", "made again"},
+		{"rebuild dev --purge --force", "rebuild dev true true", "made again"},
 		{"cp in dev a.txt", "in dev a.txt", "~/inbox/a.txt"},
 		{"cp out dev -x", "out dev -x", "/quarantine/x"},
 	} {
@@ -84,7 +88,7 @@ func TestParse(t *testing.T) {
 			t.Errorf("%s: says %q, and it failed", c.line, out)
 		}
 	}
-	for _, line := range []string{"create", "create a b", "create --force a", "stop --force a", "stop -a", "destroy", "destroy --force", "destroy --forced a", "list a", "cp", "cp in dev", "cp up dev a", "cp in dev a b", "delete a", "start --help"} {
+	for _, line := range []string{"create", "create a b", "create --force a", "stop --force a", "stop -a", "destroy", "destroy --force", "destroy --forced a", "destroy --purge a", "rebuild --purge", "list a", "cp", "cp in dev", "cp up dev a", "cp in dev a b", "delete a", "start --help"} {
 		words := strings.Fields(line)
 		if parse(words[0], words[1:]) != nil {
 			t.Errorf("%s: understood", line)

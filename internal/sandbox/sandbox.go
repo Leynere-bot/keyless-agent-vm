@@ -41,6 +41,8 @@ type Manager struct {
 	// Undo deletes a resource of the manifest, by its kind, all but the VM. One already deleted is no error. With force, it
 	// waits for nobody.
 	Undo map[string]func(ctx context.Context, id string, force bool) error
+	// Purge deletes what a VM pushed. It comes once the VM is stopped, and before its logins end.
+	Purge func(ctx context.Context, vm string) error
 	// Transcripts are the agents' own records, collected by destroy: paths under the home folder of the VM's user.
 	Transcripts []string
 	// Patience is how long destroy waits for a VM to start, to answer, to hand over its transcripts and to stop: a hostile one
@@ -452,15 +454,19 @@ func (m *Manager) Destroy(ctx context.Context, name string, force bool) error {
 		return err
 	}
 	defer f.Close()
-	return m.destroy(ctx, f, force)
+	return m.destroy(ctx, f, force, false)
 }
 
-func (m *Manager) destroy(ctx context.Context, f *manifest.Manifest, force bool) error {
+func (m *Manager) destroy(ctx context.Context, f *manifest.Manifest, force, purge bool) error {
+	again := "destroy"
+	if purge {
+		again = "rebuild --purge"
+	}
 	if f.Ready { // also when it was collected: the VM may have run since
 		left := true
 		if err := m.leave(ctx, f, force); err != nil {
 			if !force || ctx.Err() != nil { // ctx is the one of whoever runs the command, not of our own patience
-				return fmt.Errorf("%w\nThe VM is kept. destroy --force goes on without", err)
+				return fmt.Errorf("%w\nThe VM is kept. %s --force goes on without", err, again)
 			}
 			// It may still run, and must not while its resources are deleted, nor after if its own deletion fails.
 			m.Warn(errors.Join(err, m.halt(ctx, f.VM())).Error())
@@ -473,7 +479,7 @@ func (m *Manager) destroy(ctx context.Context, f *manifest.Manifest, force bool)
 			if err := m.keepLog(f); err != nil {
 				err = fmt.Errorf("the proxy's log was not collected: %w", err)
 				if !force {
-					return fmt.Errorf("%w\nThe VM is kept. destroy --force goes on without", err)
+					return fmt.Errorf("%w\nThe VM is kept. %s --force goes on without", err, again)
 				}
 				m.Warn(err.Error())
 			}
@@ -496,6 +502,21 @@ func (m *Manager) destroy(ctx context.Context, f *manifest.Manifest, force bool)
 			return err
 		}
 		m.Warn(err.Error())
+	}
+	// Before it was ready, nobody worked in it. Once its proxy is gone, it pushed nothing since the last time, and its tokens are gone too.
+	if purge && f.Ready && (!f.Purged || slices.Contains(f.Resources, manifest.Resource{Kind: ProxyKind, ID: f.VM()})) {
+		err := m.Purge(ctx, f.VM())
+		if err == nil {
+			f.Purged = true
+			err = f.Save()
+		}
+		if err != nil {
+			err = fmt.Errorf("what this sandbox pushed is not all deleted: %w", err)
+			if !force || ctx.Err() != nil {
+				return fmt.Errorf("%w\nRun rebuild --purge %s again, or without --purge once you deleted it yourself, or to leave it there", err, f.Name)
+			}
+			m.Warn(err.Error())
+		}
 	}
 	for _, r := range slices.Backward(slices.Clone(f.Resources)) {
 		undo := m.Undo[r.Kind]
@@ -668,13 +689,21 @@ func seal(from, to string, recipients []age.Recipient) error {
 	return errors.Join(err, out.Close())
 }
 
-// Rebuild deletes a sandbox and makes it again from its config, which is checked first.
-func (m *Manager) Rebuild(ctx context.Context, name string, force bool) error {
+// Rebuild deletes a sandbox and makes it again from its config, which is checked first. With purge, for a sandbox in doubt, what
+// it pushed is deleted too: an injection left there could come back.
+func (m *Manager) Rebuild(ctx context.Context, name string, force, purge bool) error {
 	c, err := m.config(ctx, name)
 	if err != nil {
 		return err
 	}
-	if err := m.Destroy(ctx, name, force); err != nil {
+	if err := func() error {
+		f, err := manifest.Open(m.Dir, name)
+		if err != nil {
+			return err
+		}
+		defer f.Close()
+		return m.destroy(ctx, f, force, purge)
+	}(); err != nil {
 		return err
 	}
 	return m.create(ctx, c)

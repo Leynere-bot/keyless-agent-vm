@@ -32,7 +32,7 @@ type commands interface {
 	Resume(ctx context.Context, name string) error
 	Terminal(ctx context.Context, name string, command ...string) error
 	Destroy(ctx context.Context, name string, force bool) error
-	Rebuild(ctx context.Context, name string, force bool) error
+	Rebuild(ctx context.Context, name string, force, purge bool) error
 	List(ctx context.Context) ([]sandbox.Status, error)
 	CopyIn(ctx context.Context, name, file string) error
 	CopyOut(ctx context.Context, name, path string) (string, error)
@@ -115,7 +115,7 @@ func manager() (*sandbox.Manager, error) {
 	}
 	m := &sandbox.Manager{
 		Settings: s, Dir: filepath.Join(dir, "sandboxes"), Runtime: r, Proxy: g, Transcripts: []string{".claude/projects"},
-		Identities: inside.GitHub, Prepare: inside.Prepare, Agents: inside.Agents, Accept: accept,
+		Identities: inside.GitHub, Prepare: inside.Prepare, Agents: inside.Agents, Accept: accept, Purge: inside.Purge,
 		Undo: map[string]func(context.Context, string, bool) error{
 			sandbox.ProxyKind:  func(ctx context.Context, vm string, _ bool) error { return g.Delete(ctx, vm) },
 			sandbox.GitHubKind: inside.Revoke,
