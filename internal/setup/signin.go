@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/Leynere/keyless-agent-vm/internal/agent/claudecode"
+	"github.com/Leynere/keyless-agent-vm/internal/disk"
 )
 
 // signIn has the owner sign in with a link made here, and gives the VM's Claude Code what stands for the code. Between my
@@ -72,7 +73,7 @@ func (s *Setup) code(ctx context.Context, path, verifier string) (claudecode.Cod
 		case <-time.After(often):
 			code, ok, err := handedOver(path, func(text string) (claudecode.Code, bool) { return claudecode.ReadCode(text, verifier) })
 			if ok {
-				err = os.Remove(path)
+				err = taken(path)
 			}
 			if err != nil || ok {
 				return code, err
@@ -82,6 +83,11 @@ func (s *Setup) code(ctx context.Context, path, verifier string) (claudecode.Cod
 }
 
 var often = time.Second
+
+// taken deletes a file of the hand-over folder once what it held is taken. What wrote it, or an antivirus, may still have it open.
+func taken(path string) error {
+	return disk.RetryFor(10*time.Second, func() error { return os.Remove(path) })
+}
 
 // handedOver reads what a file of the hand-over folder holds. One that is not there, or not whole yet, is no error.
 func handedOver[T any](path string, read func(string) (T, bool)) (found T, ok bool, err error) {

@@ -116,10 +116,10 @@ func manager() (*sandbox.Manager, error) {
 	m := &sandbox.Manager{
 		Settings: s, Dir: filepath.Join(dir, "sandboxes"), Runtime: r, Proxy: g, Transcripts: []string{".claude/projects"},
 		Identities: inside.GitHub, Prepare: inside.Prepare, Agents: inside.Agents, Accept: accept,
-		Undo: map[string]func(context.Context, string) error{
-			sandbox.ProxyKind:  g.Delete,
+		Undo: map[string]func(context.Context, string, bool) error{
+			sandbox.ProxyKind:  func(ctx context.Context, vm string, _ bool) error { return g.Delete(ctx, vm) },
 			sandbox.GitHubKind: inside.Revoke,
-			sandbox.ClaudeKind: func(ctx context.Context, vm string) error { return g.Logout(ctx, vm, &http.Client{}) },
+			sandbox.ClaudeKind: func(ctx context.Context, vm string, _ bool) error { return g.Logout(ctx, vm, &http.Client{}) },
 		},
 		Warn: func(text string) { say("warning: " + text) },
 	}

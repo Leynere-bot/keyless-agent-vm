@@ -38,8 +38,9 @@ type Manager struct {
 	Agents func(ctx context.Context, vm string, c *config.Sandbox) error
 	// Accept refuses a config that the rest of the CLI cannot honor, before anything is made or started.
 	Accept func(*config.Sandbox) error
-	// Undo deletes a resource of the manifest, by its kind, all but the VM. One already deleted is no error.
-	Undo map[string]func(ctx context.Context, id string) error
+	// Undo deletes a resource of the manifest, by its kind, all but the VM. One already deleted is no error. With force, it
+	// waits for nobody.
+	Undo map[string]func(ctx context.Context, id string, force bool) error
 	// Transcripts are the agents' own records, collected by destroy: paths under the home folder of the VM's user.
 	Transcripts []string
 	// Patience is how long destroy waits for a VM to start, to answer, to hand over its transcripts and to stop: a hostile one
@@ -485,12 +486,12 @@ func (m *Manager) destroy(ctx context.Context, f *manifest.Manifest, force bool)
 	for _, r := range slices.Backward(slices.Clone(f.Resources)) {
 		undo := m.Undo[r.Kind]
 		if r.Kind == manifest.VM {
-			undo = m.Runtime.Delete
+			undo = func(ctx context.Context, id string, _ bool) error { return m.Runtime.Delete(ctx, id) }
 		}
 		if undo == nil {
 			return fmt.Errorf("this version cannot delete the %s %s: use the one that made it", r.Kind, r.ID)
 		}
-		if err := undo(ctx, r.ID); err != nil {
+		if err := undo(ctx, r.ID, force); err != nil {
 			where := owners[r.Kind]
 			if !force || where == "" || ctx.Err() != nil {
 				return fmt.Errorf("the %s %s is not deleted: %w\nRun destroy %s again", r.Kind, r.ID, err, f.Name)

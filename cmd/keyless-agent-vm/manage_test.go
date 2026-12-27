@@ -156,7 +156,7 @@ func TestManager(t *testing.T) {
 		t.Errorf("%+v", p)
 	}
 	for _, kind := range []string{sandbox.ProxyKind, sandbox.ClaudeKind} {
-		if undo := m.Undo[kind]; undo == nil || undo(t.Context(), "../x") == nil { // no such name: whoever looks for it says so
+		if undo := m.Undo[kind]; undo == nil || undo(t.Context(), "../x", false) == nil { // no such name: whoever looks for it says so
 			t.Errorf("%s: nothing deletes it", kind)
 		}
 	}
