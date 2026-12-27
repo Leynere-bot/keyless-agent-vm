@@ -3,6 +3,8 @@ package sbx
 import (
 	"context"
 	"errors"
+	"log/slog"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
@@ -14,7 +16,9 @@ import (
 	"sync/atomic"
 	"testing"
 
+	"github.com/Leynere/keyless-agent-vm/internal/proxy"
 	"github.com/Leynere/keyless-agent-vm/internal/runtime"
+	"github.com/Leynere/keyless-agent-vm/internal/values"
 )
 
 func TestEscape(t *testing.T) {
@@ -145,16 +149,27 @@ func TestWays(t *testing.T) {
 	}
 }
 
-// TestTries runs the script of the VM for real.
-func TestTries(t *testing.T) {
+const hurried = "sleep() { :; }\n" + tries
+
+// shell runs a script of the VM here, and gives the words that it says, sorted.
+func shell(t *testing.T, script string, ways ...string) ([]string, error) {
+	t.Helper()
 	if goruntime.GOOS == "windows" {
 		t.Skip("needs sh and curl")
 	}
+	out, err := exec.CommandContext(t.Context(), "/bin/sh", append([]string{"-c", script, "sh"}, ways...)...).Output() //nolint:gosec // the script under test
+	said := strings.Fields(string(out))
+	slices.Sort(said)
+	return said, err
+}
+
+// TestTries runs the script of the VM for real.
+func TestTries(t *testing.T) {
 	var asked atomic.Int32
 	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch {
 		case r.URL.Host == "localhost": // asked as a proxy
-		case r.URL.Host == "up.keyless-agent-vm.invalid": // the VM's own, which refuses it, once its network is up
+		case r.URL.Host == proxy.TestHost: // the VM's own, which refuses it, once its network is up
 			if asked.Add(1) < 3 {
 				panic(http.ErrAbortHandler)
 			}
@@ -171,23 +186,60 @@ func TestTries(t *testing.T) {
 	defer s.Close()
 	t.Setenv("no_proxy", "localhost") // of the VM, which would have curl leave the proxy aside
 	t.Setenv("http_proxy", s.URL)
-	run := func(script string, ways ...string) ([]string, error) {
-		out, err := exec.CommandContext(t.Context(), "/bin/sh", append([]string{"-c", script, "sh"}, ways...)...).Output() //nolint:gosec // the script under test
-		said := strings.Fields(string(out))
-		slices.Sort(said)
-		return said, err
-	}
-	const direct, hurried = "--noproxy * ", "sleep() { :; }\n" + tries
-	got, err := run(tries, direct+s.URL+"/refused", direct+s.URL+"/", direct+s.URL+"/cut", direct+s.URL+"/moved", direct+"http://127.0.0.1:1/", "-x "+s.URL+" http://localhost/", "-x http://127.0.0.1:1 "+s.URL+"/")
+	const direct = "--noproxy * "
+	got, err := shell(t, tries, direct+s.URL+"/refused", direct+s.URL+"/", direct+s.URL+"/cut", direct+s.URL+"/moved", direct+"http://127.0.0.1:1/", "-x "+s.URL+" http://localhost/", "-x http://127.0.0.1:1 "+s.URL+"/")
 	if want := []string{"2", "4", "6", "done"}; err != nil || !slices.Equal(got, want) {
 		t.Errorf("%v, %q, not %q", err, got, want)
 	}
 	t.Setenv("http_proxy", "http://127.0.0.1:1")
-	if _, err := run(hurried, direct+s.URL+"/"); err == nil {
+	if _, err := shell(t, hurried, direct+s.URL+"/"); err == nil {
 		t.Error("a VM whose network is not up looks closed")
 	}
 	t.Setenv("PATH", t.TempDir())
-	if _, err := run(hurried, direct+s.URL+"/"); err == nil {
+	if _, err := shell(t, hurried, direct+s.URL+"/"); err == nil {
 		t.Error("without curl, every way looks closed")
+	}
+}
+
+// silent is a DNS that never answers, and counts what it is asked.
+type silent struct{ asked atomic.Int32 }
+
+func (s *silent) LookupNetIP(ctx context.Context, _, _ string) ([]netip.Addr, error) {
+	s.asked.Add(1)
+	<-ctx.Done()
+	return nil, ctx.Err()
+}
+
+// The proxy is up even when my machine's DNS is not: the script must see it, or destroy would refuse without the internet.
+func TestTriesWithoutDNS(t *testing.T) {
+	cert, key, err := proxy.NewAuthority("dev")
+	if err != nil {
+		t.Fatal(err)
+	}
+	authority, err := proxy.LoadAuthority(cert, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	list, err := values.Parse(strings.NewReader("a-forbidden-value"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var dns silent
+	p, err := proxy.New(proxy.Config{
+		Password: password, Authority: authority, Side: func() proxy.Side { return proxy.Side{} }, Resolver: &dns,
+		Values: list, MaxBody: 1, Log: slog.New(slog.DiscardHandler),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	go p.Serve(l)   //nolint:errcheck // it ends with Close
+	defer p.Close() //nolint:errcheck // nothing is left to say
+	t.Setenv("http_proxy", "http://sandbox:"+password+"@"+l.Addr().String())
+	if said, err := shell(t, hurried); err != nil || !slices.Equal(said, []string{"done"}) || dns.asked.Load() > 0 {
+		t.Errorf("%v, %q, and the DNS is asked %d times", err, said, dns.asked.Load())
 	}
 }

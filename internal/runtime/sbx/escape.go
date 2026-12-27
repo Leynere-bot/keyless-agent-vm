@@ -14,6 +14,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/Leynere/keyless-agent-vm/internal/proxy"
 	"github.com/Leynere/keyless-agent-vm/internal/runtime"
 )
 
@@ -23,12 +24,13 @@ const (
 
 	// tries asks for a page by each way given, all at the same time, and writes the number of each one that was answered. sbx
 	// accepts a connection that its rules refuse, then closes it, and its own proxy answers 403: only a page or a redirect counts.
-	// A network that is not up yet would look closed as well: the first thing is an answer of the VM's own proxy, whatever it is.
+	// A network that is not up yet would look closed as well: the first thing is an answer of the VM's own proxy, whatever it is,
+	// for the name that it answers itself. Any other name would wait for my machine's DNS, which may never answer.
 	tries = `set -f
 unset no_proxy NO_PROXY
 up=
 for n in 1 2 3 4 5 6 7 8 9 10; do
-  case $(curl -sS -m 3 -o /dev/null -w '%{http_code}' http://up.keyless-agent-vm.invalid/ 2> /dev/null) in [1-9]*) up=1; break ;; esac
+  case $(curl -sS -m 3 -o /dev/null -w '%{http_code}' http://` + proxy.TestHost + `/ 2> /dev/null) in [1-9]*) up=1; break ;; esac
   sleep 1
 done
 [ -n "$up" ] || { echo "its proxy does not answer it" >&2; exit 1; }
