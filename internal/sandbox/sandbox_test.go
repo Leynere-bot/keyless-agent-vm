@@ -635,7 +635,7 @@ func TestPurge(t *testing.T) {
 	l.calls = nil
 
 	fails = errors.New("GitHub is down")
-	if err := l.Rebuild(ctx, "dev", false, true); err == nil || !strings.Contains(err.Error(), "--purge dev again") || l.home(t) != before {
+	if err := l.Rebuild(ctx, "dev", false, true); err == nil || !strings.Contains(err.Error(), "Run the same command again") || l.home(t) != before {
 		t.Errorf("the sandbox goes, and what it pushed stays: %v", err)
 	}
 	if !strings.Contains(fmt.Sprint(l.Rebuild(ctx, "dev", false, true)), "GitHub is down") {
@@ -667,8 +667,19 @@ func TestPurge(t *testing.T) {
 	}
 	l.said, l.calls = "", nil
 	fails = errors.New("no token left")
-	if err := l.Rebuild(ctx, "dev", true, true); err != nil || purged != 4 || l.home(t) == before || !strings.Contains(strings.Join(l.warned, " "), "no token left") {
-		t.Errorf("forced: %v, purged %d times, %q", err, purged, l.warned)
+	if err := l.Rebuild(ctx, "dev", true, true); err == nil || !strings.Contains(err.Error(), "no token left") || purged != 4 || l.home(t) != before {
+		t.Errorf("forced, it gives up what this sandbox pushed: %v, purged %d times", err, purged)
+	}
+	fails = nil
+	if err := l.Rebuild(ctx, "dev", true, true); err != nil || purged != 5 || l.home(t) == before {
+		t.Errorf("the same command does not go on: %v, purged %d times", err, purged)
+	}
+	before, l.calls, fails = l.home(t), nil, errors.New("no token left")
+	if err := l.Rebuild(ctx, "dev", true, true); err == nil || l.home(t) != before {
+		t.Errorf("%v", err)
+	}
+	if err := l.Rebuild(ctx, "dev", true, false); err != nil || l.home(t) == before {
+		t.Errorf("without --purge, it does not go on: %v", err)
 	}
 }
 

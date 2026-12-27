@@ -521,11 +521,8 @@ func (m *Manager) destroy(ctx context.Context, name string, force, purge bool) e
 			err = f.Save()
 		}
 		if err != nil {
-			err = fmt.Errorf("what this sandbox pushed is not all deleted: %w", err)
-			if !force || ctx.Err() != nil {
-				return fmt.Errorf("%w\nRun rebuild --purge %s again, or without --purge once you deleted it yourself, or to leave it there", err, f.Name)
-			}
-			m.Warn(err.Error())
+			// With force too: the next sandbox has another prefix, so no later purge would find what is left.
+			return fmt.Errorf("what this sandbox pushed is not all deleted: %w\nThe VM is kept. Run the same command again, or without --purge once you deleted it yourself, or to leave it there", err)
 		}
 	}
 	for _, r := range slices.Backward(slices.Clone(f.Resources)) {
