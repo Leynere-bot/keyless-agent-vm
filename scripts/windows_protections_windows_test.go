@@ -11,6 +11,7 @@ import (
 	"net/netip"
 	"os"
 	"os/exec"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"syscall"
@@ -37,6 +38,61 @@ func protections(t *testing.T, action string) (string, int) {
 	out, code := powershell(t, "-File", "windows-protections.ps1", action)
 	t.Logf("%s, exit %d:\n%s", action, code, out)
 	return out, code
+}
+
+// inScript runs a command with all that the script defines, but without its action.
+func inScript(t *testing.T, command string) string {
+	t.Helper()
+	out, code := powershell(t, "-Command", `$ErrorActionPreference = 'Stop'
+$path = (Resolve-Path 'windows-protections.ps1').Path
+$all = [Management.Automation.Language.Parser]::ParseFile($path, [ref]$null, [ref]$null).EndBlock.Statements
+$end = @($all | Where-Object { $_ -is [Management.Automation.Language.SwitchStatementAst] })
+if ($end.Count -ne 1) { throw 'the action of the script is not found' }
+$Action = 'check'
+. ([scriptblock]::Create((@($all | Where-Object { $_.Extent.StartOffset -lt $end[0].Extent.StartOffset } | ForEach-Object { $_.Extent.Text }) -join "`+"`n"+`")))
+`+command)
+	if code != 0 {
+		t.Fatalf("exit %d:\n%s", code, out)
+	}
+	return out
+}
+
+// It needs no network and no administrator: Get-Rule compares the rule of the firewall with these same ranges.
+func TestRangesOfTheRule(t *testing.T) {
+	type span struct{ first, last netip.Addr }
+	var blocked []span
+	for _, line := range strings.Fields(inScript(t, "Get-Internet")) {
+		first, last, ok := strings.Cut(line, "-")
+		if !ok {
+			t.Fatalf("%q is not a range", line)
+		}
+		blocked = append(blocked, span{netip.MustParseAddr(first), netip.MustParseAddr(last)})
+	}
+	for prefix, want := range map[string]bool{
+		"203.0.113.0/24":      true,
+		"2001:db8::/32":       true,
+		"64:ff9b::/96":        true, // NAT64
+		"64:ff9b" + ":1::/48": true, // NAT64 with a range of the network's own
+		"::ffff:0:0/96":       true,
+		"4000" + "::/3":       true, // not given to anyone yet
+		"fec0" + "::/10":      true,
+
+		"10.0.0.0/8":     false,
+		"127.0.0.0/8":    false,
+		"192.168.0.0/16": false,
+		"::/127":         false, // this machine: ::1
+		"fc00::/7":       false,
+		"fe80::/10":      false,
+		"ff00::/8":       false,
+	} {
+		a := netip.MustParsePrefix(prefix).Addr().Next()
+		got := slices.ContainsFunc(blocked, func(s span) bool {
+			return a.BitLen() == s.first.BitLen() && s.first.Compare(a) <= 0 && a.Compare(s.last) <= 0
+		})
+		if got != want {
+			t.Errorf("%s blocked: %t, want %t", a, got, want)
+		}
+	}
 }
 
 // settings reads what the script changes without the script.

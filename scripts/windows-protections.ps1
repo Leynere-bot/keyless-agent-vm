@@ -27,8 +27,10 @@ $ErrorActionPreference = 'Stop'
 $rule = 'keyless-agent-vm-no-smb-to-internet'
 $ports = @('139', '445')
 # The internet is all but these. Windows' own word for it, "Internet", depends on what it takes for an intranet.
-$mine = @('0.0.0.0/8', '10.0.0.0/8', '100.64.0.0/10', '127.0.0.0/8', '169.254.0.0/16', '172.16.0.0/12', '192.168.0.0/16', '224.0.0.0/4', '240.0.0.0/4')
-$internet6 = '2000::/3'
+# In IPv6 too: a network with no IPv4 reaches the IPv4 internet through an address outside 2000::/3 (NAT64).
+$mine4 = @('0.0.0.0/8', '10.0.0.0/8', '100.64.0.0/10', '127.0.0.0/8', '169.254.0.0/16', '172.16.0.0/12', '192.168.0.0/16', '224.0.0.0/4', '240.0.0.0/4')
+$mine6 = @('::/127', 'fc00::/7', 'fe80::/10', 'ff00::/8')
+$nat64 = '64:ff9b::/96'
 $ntlm = 'HKLM:\SYSTEM\CurrentControlSet\Control\Lsa\MSV1_0'
 # What was there before. Only an administrator can write there, so nobody else chooses what undo puts back.
 $saved = 'HKLM:\SOFTWARE\keyless-agent-vm\windows-protections'
@@ -38,21 +40,25 @@ function Read-Value($path, $name) {
     return (Get-Item $path).GetValue($name, $null)
 }
 
-function ConvertTo-Address([long]$n) {
-    return (@(24, 16, 8, 0) | ForEach-Object { ($n -shr $_) -band 255 }) -join '.'
+function ConvertTo-Address([bigint]$n, [int]$size) {
+    $bytes = New-Object byte[] $size
+    for ($i = $size - 1; $i -ge 0; $i--) { $bytes[$i] = [byte]($n % 256); $n = [bigint]::Divide($n, 256) }
+    return "$(New-Object Net.IPAddress(, $bytes))"
 }
 
-# The ranges between those of $mine, which are in order.
+# The ranges between those of $mine4, then of $mine6: each list is in order, and goes to the end of its addresses.
 function Get-Internet {
-    [long]$next = 0
-    foreach ($m in $mine) {
-        $address, $length = $m.Split('/')
-        [long]$first = 0
-        foreach ($part in $address.Split('.')) { $first = $first * 256 + [int]$part }
-        if ($first -gt $next) { "$(ConvertTo-Address $next)-$(ConvertTo-Address ($first - 1))" }
-        $next = $first + [long][math]::Pow(2, 32 - [int]$length)
+    foreach ($mine in $mine4, $mine6) {
+        [bigint]$next = 0
+        foreach ($m in $mine) {
+            $address, $length = $m.Split('/')
+            $bytes = ([Net.IPAddress]$address).GetAddressBytes()
+            [bigint]$first = 0
+            foreach ($b in $bytes) { $first = $first * 256 + $b }
+            if ($first -gt $next) { "$(ConvertTo-Address $next $bytes.Length)-$(ConvertTo-Address ($first - 1) $bytes.Length)" }
+            $next = $first + [bigint]::Pow(2, 8 * $bytes.Length - [int]$length)
+        }
     }
-    $internet6
 }
 
 function Get-Rule {
@@ -148,7 +154,7 @@ function Show-Protections {
         if ($p.Name -eq 'WebClient' -and $now -eq 'still running') { $label += ': it is disabled, but still running' }
         if ($p.Name -eq 'Firewall' -and $now -eq 'changed') { $label += ': the rule was changed' }
         if ($p.Name -eq 'Firewall' -and $good) {
-            foreach ($family in @(@('IPv4', '203.0.113.1'), @('IPv6', '2001:db8::1'))) {
+            foreach ($family in @(@('IPv4', '203.0.113.1'), @('IPv6', '2001:db8::1'), @('NAT64', $nat64.Replace('/96', '203.0.113.1')))) {
                 $tries = @($ports | ForEach-Object { Test-Port $family[1] ([int]$_) } | Select-Object -Unique)
                 if ($tries -contains 'open') { $good = $false; $label += ", but a try over $($family[0]) was not refused" }
                 elseif ($tries -contains 'no network') { $label += ", not tried over $($family[0]): no network" }
