@@ -41,6 +41,8 @@ type Manifest struct {
 	Checked bool `json:"checked"`
 	// Destroying says that destroy has begun to delete, whether it could collect or was forced to go on without.
 	Destroying bool `json:"destroying"`
+	// Purged says that what it pushed was deleted once. It can push again as long as it has a proxy.
+	Purged bool `json:"purged"`
 	// Collected says that destroy has taken what it keeps of the sandbox, and only has to delete.
 	Collected bool       `json:"collected"`
 	Resources []Resource `json:"resources"`

@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/Leynere/keyless-agent-vm/internal/config"
+	"github.com/Leynere/keyless-agent-vm/internal/gate"
 	"github.com/Leynere/keyless-agent-vm/internal/identity/github"
 	"github.com/Leynere/keyless-agent-vm/internal/vault"
 )
@@ -191,6 +192,9 @@ func (s *Setup) tryTokens(ctx context.Context, vm string, held *github.Identity,
 			continue
 		}
 		now, err := github.Check(ctx, s.Client, token, want.Repos, want.Upstreams)
+		if err == nil {
+			err = now.Same(held)
+		}
 		var unfit *github.UnfitError
 		switch {
 		case errors.As(err, &unfit):
@@ -238,10 +242,10 @@ func (s *Setup) sayToken(held *github.Identity, t tried, path string) {
 func (s *Setup) Revoke(ctx context.Context, vm string, force bool) error {
 	held, err := s.Tokens.GitHub(vm)
 	if errors.Is(err, vault.ErrNone) {
-		return fmt.Errorf("what this sandbox held cannot be read any more: check that no token named %s is left on https://github.com/settings/tokens, nor in %s, then destroy with --force", short(vm), s.handOver(vm).path)
+		return fmt.Errorf("what this sandbox held cannot be read any more: check that no token named %s is left on https://github.com/settings/tokens, nor in %s, then destroy with --force. The settings of the bot's forks are not looked at either", short(vm), s.handOver(vm).path)
 	}
 	if err != nil {
-		return err
+		return fmt.Errorf("%w. The settings of the bot's forks are not looked at either", err)
 	}
 	if held == nil {
 		held = &github.Identity{}
@@ -249,6 +253,8 @@ func (s *Setup) Revoke(ctx context.Context, vm string, force bool) error {
 	// One that was never tried counts too.
 	from := s.handOver(vm)
 	given, err := s.takeToken(vm, from, held)
+	failed := s.dropRefused(ctx, vm, held)
+	s.lookAtForks(ctx, held)
 	if err != nil {
 		return err
 	}
@@ -258,12 +264,11 @@ func (s *Setup) Revoke(ctx context.Context, vm string, force bool) error {
 	if strings.TrimSpace(from.odd) != "" {
 		return fmt.Errorf("%s cannot be read, or holds something else than a GitHub token alone: revoke the token that may be in it, delete the file, then go on", from.path)
 	}
-	err = s.dropRefused(ctx, vm, held)
 	if force && len(held.Tokens) > 0 {
-		return errors.Join(fmt.Errorf("%d left of the tokens named %s", len(held.Tokens), short(vm)), err)
+		return errors.Join(fmt.Errorf("%d left of the tokens named %s", len(held.Tokens), short(vm)), failed)
 	}
-	if err != nil {
-		return err
+	if failed != nil {
+		return failed
 	}
 	for len(held.Tokens) > 0 {
 		s.Say(fmt.Sprintf("Revoke the GitHub tokens named %s, signed in to GitHub as the bot: https://github.com/settings/tokens\n%d left. This goes on once GitHub refuses them, and stops after %v without a change: destroy can be run again. With --force, it does not wait, and they still work.", short(vm), len(held.Tokens), revoking))
@@ -272,6 +277,114 @@ func (s *Setup) Revoke(ctx context.Context, vm string, force bool) error {
 		}
 	}
 	return nil
+}
+
+// working is the token to end the work with.
+func working(held *github.Identity) string {
+	if held.Token() != "" || len(held.Tokens) == 0 {
+		return held.Token()
+	}
+	return held.Tokens[len(held.Tokens)-1]
+}
+
+// lookAtForks tells the owner of a sandbox what would outlast its tokens, while they can still be used to read it. No sandbox
+// can add any of it through the proxy, so this says more of the proxy, or of the bot's account, than of this sandbox.
+func (s *Setup) lookAtForks(ctx context.Context, held *github.Identity) {
+	if held.Bot == "" { // no token was ever in use
+		return
+	}
+	ctx, end := context.WithTimeout(ctx, time.Minute)
+	defer end()
+	found, unread, err := []string(nil), []string(nil), github.ErrRefused
+	if token := working(held); token != "" {
+		found, unread, err = held.Outlasts(ctx, s.Client, token)
+	}
+	switch {
+	case err != nil:
+		s.Say("The settings of the bot's forks were not read (" + err.Error() + "): look there for deploy keys, webhooks, collaborators and invitations that you did not add")
+	case len(found) == 0 && len(unread) == 0:
+		s.Say("The bot's forks: no deploy key, webhook, collaborator or invitation, and GitHub shows no run of a workflow")
+	}
+	if len(found) > 0 {
+		s.Say("WARNING: on the bot's forks, this goes on without a token:\n  " + strings.Join(found, "\n  ") + "\nSigned in to GitHub as the bot, remove what you did not add yourself")
+	}
+	if len(unread) > 0 {
+		s.Say("On the bot's forks, this could not be read, so look at it yourself:\n  " + strings.Join(unread, "\n  "))
+	}
+}
+
+const (
+	looks  = 5 // GitHub can take a moment to show what was deleted
+	inARow = 3 // failures
+)
+
+// Purge deletes the branches that a sandbox pushed, and closes their pull requests, after it said which. The sandbox must be
+// stopped, or it can push them again. With no token that works, it only looks, as anybody can. It calls taking before it takes
+// one that is handed over, for destroy to have it revoked.
+func (s *Setup) Purge(ctx context.Context, vm string, taking func() error) error {
+	branches := gate.Branches(vm)
+	held, err := s.Tokens.GitHub(vm)
+	if err != nil {
+		return fmt.Errorf("the token to delete the branches %s* with: %w", branches, err)
+	}
+	if held == nil || held.Bot == "" { // it never had GitHub
+		return nil
+	}
+	if err := taking(); err != nil {
+		return err
+	}
+	from := s.handOver(vm)
+	given, err := s.takeToken(vm, from, held)
+	if err != nil {
+		return err
+	}
+	if given {
+		s.Say("The token in " + from.path + " counts as this sandbox's, and is to be revoked too")
+	}
+	failed := s.dropRefused(ctx, vm, held)
+	token := working(held)
+	for look := 1; ; look++ {
+		left, unseen, err := held.Pushed(ctx, s.Client, token, branches)
+		if err != nil {
+			return errors.Join(err, failed)
+		}
+		if len(left) == 0 {
+			if unseen != nil {
+				return fmt.Errorf("nothing else is left on the bot's forks, but look at this yourself:\n%w", unseen)
+			}
+			s.Say("GitHub: no branch " + branches + "* is left on the bot's forks")
+			return nil
+		}
+		text := fmt.Sprintf("GitHub: %d branch(es) of this sandbox to delete:", len(left))
+		for _, b := range left {
+			text += "\n  " + b.String()
+		}
+		s.Say(text)
+		if token == "" {
+			return errors.Join(fmt.Errorf("no token of this sandbox works any more to delete them with: save a new one of the bot alone in %s, or delete them yourself, then go on", from.path), unseen)
+		}
+		if look == looks {
+			return errors.Join(errors.New("GitHub still shows them"), unseen)
+		}
+		row := 0
+		var kept error
+		for _, b := range left { // one that stays does not keep the others, but GitHub may want fewer requests: the next run goes on from there
+			if err := held.Delete(ctx, s.Client, token, b, s.Say); err != nil {
+				kept = errors.Join(kept, fmt.Errorf("%s: %w", b, err))
+				if row++; row == inARow || ctx.Err() != nil {
+					break
+				}
+				continue
+			}
+			row = 0
+		}
+		if kept != nil {
+			return errors.Join(kept, unseen)
+		}
+		if err := pause(ctx); err != nil {
+			return err
+		}
+	}
 }
 
 // nextRefused waits until GitHub refuses one more token. It asks many times: an answer that fails is no reason to give up.

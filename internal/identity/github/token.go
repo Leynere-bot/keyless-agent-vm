@@ -42,6 +42,14 @@ func (i *Identity) Drop(token string) {
 	}
 }
 
+// Same refuses the identity of another account than before: what was pushed as the first one would be out of sight at destroy.
+func (i *Identity) Same(before *Identity) error {
+	if before.ID != 0 && before.ID != i.ID {
+		return unfit("it is of %s, and this sandbox worked as %s until now: a new sandbox can have it", i.Bot, before.Bot)
+	}
+	return nil
+}
+
 // Scope is the only one that a token has here: with it, no private repo is in reach (docs/adr/0003-github-identity.md).
 const Scope = "public_repo"
 
@@ -87,14 +95,12 @@ func (a *account) read(ctx context.Context, path string, into any) (http.Header,
 	if err != nil {
 		return nil, err
 	}
-	r.Header.Set("Authorization", "Bearer "+a.token)
-	r.Header.Set("Accept", "application/vnd.github+json")
-	answer, err := a.client.Do(r)
+	answer, err := a.do(r)
 	if err != nil {
-		return nil, fmt.Errorf("GitHub does not answer: %w", err)
+		return nil, err
 	}
-	defer answer.Body.Close() //nolint:errcheck // only read
-	b, err := io.ReadAll(io.LimitReader(answer.Body, 4<<20))
+	defer answer.Body.Close()                                 //nolint:errcheck // only read
+	b, err := io.ReadAll(io.LimitReader(answer.Body, 64<<20)) // a sandbox can push thousands of branches
 	switch {
 	case answer.StatusCode == http.StatusUnauthorized:
 		return nil, ErrRefused
@@ -104,6 +110,18 @@ func (a *account) read(ctx context.Context, path string, into any) (http.Header,
 		return nil, fmt.Errorf("the answer of GitHub to %s cannot be read", path)
 	}
 	return answer.Header, nil
+}
+
+func (a *account) do(r *http.Request) (*http.Response, error) {
+	if a.token != "" {
+		r.Header.Set("Authorization", "Bearer "+a.token)
+	}
+	r.Header.Set("Accept", "application/vnd.github+json")
+	answer, err := a.client.Do(r)
+	if err != nil {
+		return nil, fmt.Errorf("GitHub does not answer: %w", err)
+	}
+	return answer, nil
 }
 
 type statusError struct {
@@ -208,27 +226,40 @@ const (
 // own gives the names of the bot's repos: its forks, and nothing else. A role on another repo would be one more way to write
 // that GitHub does not refuse.
 func (a *account) own(ctx context.Context, bot string) ([]string, error) {
-	var names []string
+	all, err := a.all(ctx, "/user/repos")
+	if err != nil {
+		return nil, err
+	}
+	names := make([]string, 0, len(all))
+	for _, r := range all {
+		switch {
+		case !r.public():
+			return nil, unfit("this token sees a private repo, %s", r.Name)
+		case !strings.EqualFold(r.Owner.Login, bot):
+			return nil, unfit("the account of this token, %s, has a role on %s: the bot has none on any repo but its forks", bot, r.Name)
+		case !r.Fork:
+			return nil, unfit("%s is a repo of the account of this token, %s, and no fork: is it the bot's?", r.Name, bot)
+		}
+		names = append(names, r.Name)
+	}
+	return names, nil
+}
+
+// all gives every repo of a list.
+func (a *account) all(ctx context.Context, from string) ([]repo, error) {
+	var all []repo
 	for page := 1; page <= maxPages; page++ {
 		var some []repo
-		if _, err := a.read(ctx, fmt.Sprintf("/user/repos?per_page=%d&page=%d", perPage, page), &some); err != nil {
+		if _, err := a.read(ctx, fmt.Sprintf("%s?per_page=%d&page=%d", from, perPage, page), &some); err != nil {
 			return nil, err
 		}
 		for _, r := range some {
-			switch {
-			case !repoName.MatchString(r.Name):
+			if !repoName.MatchString(r.Name) {
 				return nil, errors.New("GitHub names a repo in a way that this version does not read")
-			case !r.public():
-				return nil, unfit("this token sees a private repo, %s", r.Name)
-			case !strings.EqualFold(r.Owner.Login, bot):
-				return nil, unfit("the account of this token, %s, has a role on %s: the bot has none on any repo but its forks", bot, r.Name)
-			case !r.Fork:
-				return nil, unfit("%s is a repo of the account of this token, %s, and no fork: is it the bot's?", r.Name, bot)
 			}
-			names = append(names, r.Name)
 		}
-		if len(some) < perPage {
-			return names, nil
+		if all = append(all, some...); len(some) < perPage {
+			return all, nil
 		}
 	}
 	return nil, fmt.Errorf("the bot has more than %d repos", perPage*maxPages)

@@ -23,11 +23,15 @@ const vm = "kav-dev-0a1b2c3d"
 
 // site is GitHub: each token it takes, with its scopes.
 type site struct {
-	takes map[string]string
-	ends  time.Time
-	down  bool
-	mu    sync.Mutex
-	fails atomic.Int64 // how many answers from now on
+	takes   map[string]string
+	ends    time.Time
+	down    bool
+	mu      sync.Mutex
+	fails   atomic.Int64      // how many answers from now on
+	left    map[string]string // what else it answers, by path
+	refuses string            // branches that it does not delete, by the end of their names
+	stays   bool              // what is deleted is still shown
+	wrote   []string
 }
 
 func (s *site) RoundTrip(r *http.Request) (*http.Response, error) {
@@ -43,13 +47,30 @@ func (s *site) RoundTrip(r *http.Request) (*http.Response, error) {
 		"/repos/owner/project":   `{"full_name":"owner/project","node_id":"R_up","private":false}`,
 		"/repos/the-bot/project": `{"full_name":"the-bot/project","node_id":"R_fork","private":false,"parent":{"full_name":"owner/project"}}`,
 	}[r.URL.Path]
+	if own := s.left[r.URL.Path]; own != "" {
+		text = own
+	} else if s.left != nil && text == "" {
+		text = "[]"
+	}
+	if r.Method != http.MethodGet && ok {
+		s.wrote = append(s.wrote, r.Method+" "+r.URL.Path)
+		if r.Method == http.MethodDelete {
+			status = http.StatusNoContent
+			if s.refuses != "" && strings.HasSuffix(r.URL.Path, s.refuses) {
+				status = http.StatusForbidden
+			}
+			if !s.stays {
+				delete(s.left, branchesPath)
+			}
+		}
+	}
 	if strings.HasSuffix(token, "ooo") { // of another account
 		text = map[string]string{"/user": `{"login":"the-other","id":5}`, "/user/repos": "[]"}[r.URL.Path]
 		if strings.HasPrefix(r.URL.Path, "/repos/owner/") {
 			text = `{"full_name":"owner/project","node_id":"R_up","private":false}`
 		}
 	}
-	if !ok {
+	if !ok && (token != "" || s.left == nil) { // what is public is read without a login
 		status = http.StatusUnauthorized
 	}
 	if s.fails.Add(-1) >= 0 {
@@ -99,6 +120,9 @@ type hubLab struct {
 	closed int // how many times the proxy was stopped
 	file   string
 	c      *config.Sandbox
+
+	taking    int   // how many times Purge had a token written down
+	unwritten error // what this fails with
 }
 
 func newHub(t *testing.T) *hubLab {
@@ -491,6 +515,182 @@ func TestRevoke(t *testing.T) {
 	l.lost, l.said = true, nil
 	if err := l.Revoke(t.Context(), vm, false); err == nil || !strings.Contains(err.Error(), "dev-0a1b2c3d") || !strings.Contains(err.Error(), l.file) {
 		t.Errorf("its vault is gone: %v, %q", err, l.said)
+	}
+}
+
+const branchesPath = "/repos/the-bot/project/git/matching-refs/heads/bot/dev-0a1b2c3d"
+
+// leave has a lab's GitHub hold what a sandbox may leave there.
+func (l *hubLab) leave() {
+	l.left = map[string]string{
+		"/repos/the-bot/project/actions/runs": `{"total_count":0}`,
+		"/users/the-bot/repos":                `[{"full_name":"the-bot/project","private":false,"fork":true,"owner":{"login":"the-bot"}}]`,
+		branchesPath:                          `[{"ref":"refs/heads/bot/dev-0a1b2c3d/work"}]`,
+		"/repos/owner/project/pulls":          `[{"number":7,"user":{"login":"the-bot"},"head":{"ref":"bot/dev-0a1b2c3d/work","repo":{"full_name":"the-bot/project"}}}]`,
+	}
+	l.i = &github.Identity{Tokens: []string{token("a")}, InUse: token("a"), Bot: "the-bot", Forks: []github.Repo{{Name: "the-bot/project", ID: "R_fork"}}}
+}
+
+func TestForksAreLookedAt(t *testing.T) {
+	const key = "/repos/the-bot/project/keys"
+	for name, c := range map[string]struct {
+		change func(*hubLab)
+		says   string
+		not    string
+	}{
+		"nothing":              {func(*hubLab) {}, "no run of a workflow", "WARNING"},
+		"a deploy key":         {func(l *hubLab) { l.left[key] = `[{"id":1}]` }, "WARNING", "no run of a workflow"},
+		"one that is not read": {func(l *hubLab) { l.left[key] = "x" }, "could not be read", "no run of a workflow"},
+		"revoked before":       {func(l *hubLab) { delete(l.takes, token("a")) }, "were not read (GitHub refuses this token)", "no run of a workflow"},
+		"another account's":    {func(l *hubLab) { l.i.Bot = "somebody" }, "were not read (", "no run of a workflow"},
+		"never in use":         {func(l *hubLab) { l.i.Bot = "" }, "", "fork"},
+		"not the one in use":   {func(l *hubLab) { l.i.InUse = "" }, "no run of a workflow", "WARNING"},
+	} {
+		l := newHub(t)
+		l.leave()
+		c.change(l)
+		err := l.Revoke(t.Context(), vm, true) // it says it without waiting, and refuses for no other reason than before
+		said := strings.Join(l.said, "\n")
+		if revoked := name == "revoked before"; (err == nil) != revoked || !strings.Contains(said, c.says) || strings.Contains(said, c.not) || strings.Contains(said, token("a")) {
+			t.Errorf("%s: %v, %q", name, err, said)
+		}
+	}
+}
+
+// purge checks that a token is written down before it can be taken.
+func (l *hubLab) purge(t *testing.T) error {
+	t.Helper()
+	_, none := os.Stat(l.file)
+	l.taking = 0
+	return l.Purge(t.Context(), vm, func() error {
+		l.taking++
+		if _, err := os.Stat(l.file); (err == nil) != (none == nil) {
+			t.Error("the token was taken before it was written down")
+		}
+		return l.unwritten
+	})
+}
+
+func TestPurge(t *testing.T) {
+	l := newHub(t)
+	if err := l.purge(t); err != nil || len(l.said) != 0 || l.taking != 0 {
+		t.Errorf("with no GitHub: %v, %q", err, l.said)
+	}
+	l.leave()
+	if err := l.purge(t); err != nil || !slices.Equal(l.wrote, []string{"PATCH /repos/owner/project/pulls/7", "DELETE /repos/the-bot/project/git/refs/heads/bot/dev-0a1b2c3d/work"}) {
+		t.Errorf("%v, %q", err, l.wrote)
+	}
+	if said := strings.Join(l.said, "\n"); !strings.Contains(l.said[0], "1 branch(es) of this sandbox to delete:\n  the-bot/project bot/dev-0a1b2c3d/work") || !strings.Contains(said, "closing https://github.com/owner/project/pull/7") || !strings.Contains(said, "no branch") {
+		t.Errorf("%q", l.said)
+	}
+	delete(l.takes, token("a"))
+	if err := l.purge(t); err != nil {
+		t.Errorf("again, once its token was revoked: %v", err)
+	}
+
+	l = newHub(t)
+	l.leave()
+	delete(l.takes, token("a"))
+	if err := l.purge(t); err == nil || len(l.wrote) != 0 || !strings.Contains(err.Error(), l.file) || !strings.Contains(l.said[0], "bot/dev-0a1b2c3d/work") {
+		t.Errorf("its token was revoked before: %v, %q, %q", err, l.wrote, l.said)
+	}
+	l.give(t, token("b"))
+	l.unwritten = errors.New("the disk is full")
+	if err := l.purge(t); !errors.Is(err, l.unwritten) || len(l.wrote) != 0 {
+		t.Errorf("a token that cannot be written down: %v, %q", err, l.wrote)
+	}
+	if _, err := os.Stat(l.file); err != nil {
+		t.Errorf("it was taken all the same: %v", err)
+	}
+	l.unwritten = nil
+	if err := l.purge(t); err != nil || len(l.wrote) != 2 || l.taking != 1 {
+		t.Errorf("with a new token: %v, %q", err, l.wrote)
+	}
+	l.gone(t)
+	l.holds(t, token("b")) // to be revoked
+
+	for name, change := range map[string]func(*hubLab){
+		"no network":             func(l *hubLab) { l.down = true },
+		"still shown":            func(l *hubLab) { l.stays = true },
+		"its secrets are gone":   func(l *hubLab) { l.lost = true },
+		"of another account now": func(l *hubLab) { l.i.Bot = "somebody" },
+	} {
+		l := newHub(t)
+		l.leave()
+		change(l)
+		if err := l.purge(t); err == nil || strings.Contains(err.Error(), token("a")) || len(l.wrote) != map[bool]int{true: 2 * (looks - 1)}[l.stays] || l.lost && l.taking != 0 {
+			t.Errorf("%s: %v, %q", name, err, l.wrote)
+		}
+	}
+}
+
+func TestPurgeGoesOn(t *testing.T) {
+	refs := func(names ...string) string {
+		return `[{"ref":"refs/heads/bot/dev-0a1b2c3d/` + strings.Join(names, `"},{"ref":"refs/heads/bot/dev-0a1b2c3d/`) + `"}]`
+	}
+	deleted := func(l *hubLab) (n int) {
+		for _, one := range l.wrote {
+			if strings.HasPrefix(one, "DELETE") {
+				n++
+			}
+		}
+		return n
+	}
+	l := newHub(t)
+	l.leave()
+	l.i.Forks = append(l.i.Forks, github.Repo{Name: "the-bot/gone", ID: "R_gone"})
+	if err := l.purge(t); err == nil || !strings.Contains(err.Error(), "the-bot/gone is no more") || deleted(l) != 1 {
+		t.Errorf("a fork that is gone keeps the others from being looked at, or is not said: %v, %q", err, l.wrote)
+	}
+	for _, works := range []bool{true, false} {
+		l = newHub(t)
+		l.leave()
+		l.left["/users/the-bot/repos"] = `[{"full_name":"the-bot/blocked","owner":{"login":"the-bot"}},{"full_name":"the-bot/project","owner":{"login":"the-bot"}}]`
+		l.left["/user/repos"] = l.left["/users/the-bot/repos"]
+		l.left["/repos/the-bot/blocked/git/matching-refs/heads/bot/dev-0a1b2c3d"] = "x"
+		if !works {
+			delete(l.takes, token("a"))
+		}
+		if err := l.purge(t); err == nil || !strings.Contains(err.Error(), "the-bot/blocked") || (deleted(l) == 1) != works || !strings.Contains(strings.Join(l.said, "\n"), "the-bot/project bot/dev-0a1b2c3d/work") {
+			t.Errorf("a fork that cannot be read keeps the others, or is not said (a token works: %t): %v, %q, %q", works, err, l.wrote, l.said)
+		}
+	}
+	l = newHub(t)
+	l.leave()
+	l.left[branchesPath], l.refuses = refs("a", "b", "c"), "/a"
+	if err := l.purge(t); err == nil || !strings.Contains(err.Error(), "/a: ") || deleted(l) != 3 {
+		t.Errorf("a branch that stays keeps the others: %v, %q", err, l.wrote)
+	}
+	l = newHub(t)
+	l.leave()
+	l.left[branchesPath], l.refuses = refs("a", "ba", "ca", "da", "ea"), "a"
+	if err := l.purge(t); err == nil || deleted(l) != inARow {
+		t.Errorf("it goes on when GitHub refuses all: %v, %q", err, l.wrote)
+	}
+}
+
+func TestAnotherAccount(t *testing.T) {
+	l := newHub(t)
+	l.i = &github.Identity{Tokens: []string{token("a")}, InUse: token("a"), Bot: "before", ID: 5}
+	if err := l.hub(t); err == nil || !strings.Contains(strings.Join(l.said, "\n"), "this sandbox worked as before") || l.i.Token() != "" || l.i.Bot != "before" {
+		t.Errorf("%v, %q", err, l.said)
+	}
+}
+
+func TestOddFileForced(t *testing.T) {
+	l := newHub(t)
+	l.leave()
+	delete(l.takes, token("a")) // the one in use was revoked, and another one is handed over
+	l.give(t, token("b"))
+	if err := l.Revoke(t.Context(), vm, true); err == nil || !strings.Contains(strings.Join(l.said, "\n"), "The bot's forks: ") {
+		t.Errorf("not looked at with the token that works: %v, %q", err, l.said)
+	}
+
+	l = newHub(t)
+	l.leave()
+	l.give(t, "token: "+token("a"))
+	if err := l.Revoke(t.Context(), vm, true); err == nil || !strings.Contains(strings.Join(l.said, "\n"), "The bot's forks: ") {
+		t.Errorf("the settings of the forks are not looked at, and it is not said: %v, %q", err, l.said)
 	}
 }
 
