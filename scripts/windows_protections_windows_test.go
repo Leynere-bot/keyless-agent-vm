@@ -95,6 +95,37 @@ func TestRangesOfTheRule(t *testing.T) {
 	}
 }
 
+// The rule is there in each case: check says on only when Windows applies it, and when a try showed it.
+func TestCheckOfARuleThatIsThere(t *testing.T) {
+	for name, c := range map[string]struct{ enabled, local, ipv4, others, want, says string }{
+		"refused":           {"True", "True", "refused", "refused", "on ", "over IPv4 was refused"},
+		"refused in IPv4":   {"True", "NotConfigured", "refused", "no network", "on ", "not tried over IPv6: no network"},
+		"no network":        {"True", "True", "no network", "no network", "?  ", "not tried over IPv4: no network"},
+		"not refused":       {"True", "True", "refused", "open", "OFF", "a try over IPv6 was not refused"},
+		"firewall off":      {"False", "True", "no network", "no network", "OFF", "on these networks: Public"},
+		"rules not applied": {"True", "False", "no network", "no network", "OFF", "on these networks: Public"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			out := inScript(t, `$protections = @($protections[0])
+function Get-Rule { 'on' }
+function Get-Ntlm { 'missing' }
+function Get-NetFirewallProfile($PolicyStore) {
+    [pscustomobject]@{ Name = 'Private'; Enabled = 'True'; AllowLocalFirewallRules = 'True' }
+    [pscustomobject]@{ Name = 'Public'; Enabled = '`+c.enabled+`'; AllowLocalFirewallRules = '`+c.local+`' }
+}
+function Test-Port($address, $port) { if ($address -eq '203.0.113.1') { '`+c.ipv4+`' } else { '`+c.others+`' } }
+Show-Protections`)
+			missing := "1"
+			if c.want == "on " {
+				missing = "0"
+			}
+			if f := strings.Fields(out); !strings.HasPrefix(out, c.want) || !strings.Contains(out, c.says) || f[len(f)-1] != missing {
+				t.Errorf("want %q, %q and %s that is not on:\n%s", c.want, c.says, missing, out)
+			}
+		})
+	}
+}
+
 // settings reads what the script changes without the script.
 func settings(t *testing.T) string {
 	t.Helper()
@@ -113,7 +144,7 @@ func TestCheckChangesNothing(t *testing.T) {
 	if code != 0 && code != 1 {
 		t.Errorf("check ended with %d", code)
 	}
-	if n := strings.Count("\n"+out, "\non ") + strings.Count("\n"+out, "\nOFF "); n != 4 {
+	if n := strings.Count("\n"+out, "\non ") + strings.Count("\n"+out, "\nOFF ") + strings.Count("\n"+out, "\n?  "); n != 4 {
 		t.Errorf("check does not say the state of the 4 protections:\n%s", out)
 	}
 	if after := settings(t); after != before {
@@ -146,6 +177,11 @@ func TestApplyThenUndo(t *testing.T) {
 	if out, code := protections(t, "check"); code != 0 || strings.Contains(out, "OFF") {
 		t.Errorf("check after apply ended with %d:\n%s", code, out)
 	}
+	powershell(t, "-Command", "Set-NetFirewallProfile -Name Domain -Enabled False")
+	if out, code := protections(t, "check"); code != 1 || !strings.Contains(out, "on these networks: Domain") {
+		t.Errorf("check with the firewall off on a type of network ended with %d:\n%s", code, out)
+	}
+	powershell(t, "-Command", "Set-NetFirewallProfile -Name Domain -Enabled True")
 	for _, address := range []string{"203.0.113.1:445", "203.0.113.1:139"} {
 		if !refused(t, address) {
 			t.Errorf("%s is not refused", address)

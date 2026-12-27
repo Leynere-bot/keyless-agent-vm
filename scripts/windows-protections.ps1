@@ -3,12 +3,14 @@ Keeps a file that came out of a sandbox from sending your Windows login to the i
 Such a file can name a server of an attacker: Windows then signs in to it by itself, with a login that can be cracked.
 
   check   says what is on, and changes nothing. It needs no administrator.
+          A ? is a block that is set but could not be tried, with no network: run check again once connected.
   apply   turns the protections on, and keeps what was there before.
   undo    puts back what was there before.
 
   powershell -NoProfile -ExecutionPolicy Bypass -File windows-protections.ps1 check
 
 apply and undo need an administrator. Read this file first, and run a copy that no agent can write.
+check and apply end with 1 when something is not on.
 undo does not start the WebClient service again: Windows does it when it needs it.
 #>
 #Requires -Version 5.1
@@ -144,24 +146,38 @@ function Test-Port($address, $port) {
     finally { $c.Close() }
 }
 
+# The types of network where Windows does not apply the rule: its firewall is off, or a policy has it ignore local rules.
+function Get-Unprotected {
+    Get-NetFirewallProfile -PolicyStore ActiveStore |
+        Where-Object { "$($_.Enabled)" -ne 'True' -or "$($_.AllowLocalFirewallRules)" -eq 'False' } | ForEach-Object { $_.Name }
+}
+
 function Show-Protections {
     $missing = 0
     foreach ($p in $protections) {
         $now = & $p.Get
         $good = $p.Good -contains $now
+        $tried = $true
         $label = $p.Label
         if ($p.Name -eq 'Ntlm' -and $now -eq '2') { $label = 'NTLM logins to other machines are blocked' }
         if ($p.Name -eq 'WebClient' -and $now -eq 'still running') { $label += ': it is disabled, but still running' }
         if ($p.Name -eq 'Firewall' -and $now -eq 'changed') { $label += ': the rule was changed' }
         if ($p.Name -eq 'Firewall' -and $good) {
+            $unprotected = @(Get-Unprotected)
+            if ($unprotected) { $good = $false; $label += ": Windows Firewall is off, or ignores the rule, on these networks: $($unprotected -join ', ')" }
+        }
+        if ($p.Name -eq 'Firewall' -and $good) {
+            $tried = $false
             foreach ($family in @(@('IPv4', '203.0.113.1'), @('IPv6', '2001:db8::1'), @('NAT64', $nat64.Replace('/96', '203.0.113.1')))) {
                 $tries = @($ports | ForEach-Object { Test-Port $family[1] ([int]$_) } | Select-Object -Unique)
                 if ($tries -contains 'open') { $good = $false; $label += ", but a try over $($family[0]) was not refused" }
                 elseif ($tries -contains 'no network') { $label += ", not tried over $($family[0]): no network" }
-                else { $label += ", a try over $($family[0]) was refused" }
+                else { $tried = $true; $label += ", a try over $($family[0]) was refused" }
             }
         }
-        if ($good) { Write-Output "on   $label" } else { Write-Output "OFF  $label"; $missing++ }
+        if (-not $good) { Write-Output "OFF  $label"; $missing++ }
+        elseif (-not $tried) { Write-Output "?    $label"; $missing++ }
+        else { Write-Output "on   $label" }
     }
     if ((Get-Ntlm) -eq '1') {
         $seen = @()
