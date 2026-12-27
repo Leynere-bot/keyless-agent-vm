@@ -13,6 +13,8 @@ import (
 	"strings"
 	"sync/atomic"
 	"time"
+
+	"github.com/Leynere/keyless-agent-vm/internal/runtime"
 )
 
 const (
@@ -74,20 +76,7 @@ func ways(at []netip.Addr, mine string) []way {
 // Escape has the VM try these ways around the proxy, and fails if one works: the rules that Audit reads may be there and no
 // longer hold, after an update of sbx or of my system. What the VM says cannot be trusted, but a visit to my page is seen here.
 func (r *Runtime) Escape(ctx context.Context, vm string) error {
-	found, err := r.lookup(ctx, "ip", outside+".")
-	if err != nil {
-		return fmt.Errorf("the ways around the proxy cannot be tried without the address of %s: %w", outside, err)
-	}
-	var at []netip.Addr // one of each family is enough
-	for _, a := range found {
-		a = a.Unmap()
-		if !a.IsGlobalUnicast() || a.IsPrivate() { // a filter of names, for instance: the tries would prove nothing
-			return fmt.Errorf("the ways around the proxy cannot be tried: here, %s leads to an address that is not on the internet", outside)
-		}
-		if !slices.ContainsFunc(at, func(b netip.Addr) bool { return b.Is6() == a.Is6() }) {
-			at = append(at, a)
-		}
-	}
+	at, untried := r.reach(ctx) // even so, this machine is tried
 
 	l, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
@@ -139,17 +128,49 @@ func (r *Runtime) Escape(ctx context.Context, vm string) error {
 	if len(open) > 0 {
 		return fmt.Errorf("the VM gets out without its proxy: it reaches %s", strings.Join(open, "; "))
 	}
-	return nil
+	return untried
 }
 
+// reach gives an address of each family of the outside site, once this machine has read it: when it cannot, that the VM cannot
+// either says nothing of the rules.
+func (r *Runtime) reach(ctx context.Context) ([]netip.Addr, error) {
+	found, err := r.lookup(ctx, "ip", outside+".")
+	if err != nil {
+		return nil, fmt.Errorf("%w: the address of %s is not found: %w", runtime.ErrUntried, outside, err)
+	}
+	var at []netip.Addr
+	for _, a := range found {
+		a = a.Unmap()
+		if !a.IsGlobalUnicast() || a.IsPrivate() { // a filter of names, for instance
+			return nil, fmt.Errorf("%w: here, %s leads to an address that is not on the internet", runtime.ErrUntried, outside)
+		}
+		if !slices.ContainsFunc(at, func(b netip.Addr) bool { return b.Is6() == a.Is6() }) {
+			at = append(at, a)
+		}
+	}
+	if err := together(func() error { return r.visit(ctx, "https://"+outside) }, func() error { return r.visit(ctx, "http://"+outside) }); err != nil {
+		return nil, fmt.Errorf("%w: this machine cannot read %s: %w", runtime.ErrUntried, outside, err)
+	}
+	return at, nil
+}
+
+// visit reads a page as the VM's tries do: a page or a redirect counts, and nothing else.
 func visit(ctx context.Context, url string) error {
 	q, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 	if err != nil {
 		return err
 	}
-	a, err := (&http.Client{Transport: &http.Transport{DisableKeepAlives: true}, Timeout: 10 * time.Second}).Do(q) // no proxy of my environment
+	c := &http.Client{
+		Transport:     &http.Transport{DisableKeepAlives: true}, // no proxy of my environment
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+		Timeout:       8 * time.Second,
+	}
+	a, err := c.Do(q)
 	if err != nil {
 		return err
 	}
-	return a.Body.Close()
+	if a.StatusCode < 200 || a.StatusCode > 399 {
+		err = fmt.Errorf("%s answers %d", url, a.StatusCode)
+	}
+	return errors.Join(err, a.Body.Close())
 }

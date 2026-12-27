@@ -53,7 +53,7 @@ func stand(t *testing.T) (*Runtime, string) {
 	}
 	return &Runtime{self, filepath.Join(dir, "run"), func(string) (Way, error) { return Way{8099, password}, nil }, func(context.Context, string, string) ([]netip.Addr, error) {
 		return []netip.Addr{netip.MustParseAddr("203.0.113.1"), netip.MustParseAddr("203.0.113.2"), netip.MustParseAddr("2001:db8::1")}, nil
-	}}, dir
+	}, func(context.Context, string) error { return nil }}, dir
 }
 
 func change(dir string, f func(*world)) {

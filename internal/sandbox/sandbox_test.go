@@ -50,6 +50,7 @@ type fake struct {
 	log     string          // the file of the proxies' log, if any
 	ends    error           // how a terminal does
 	broken  error           // what an audit says
+	untried error           // what the tries of the ways around the proxy say
 }
 
 func (f *fake) call(name string) error {
@@ -140,7 +141,7 @@ func (f *fake) Audit(ctx context.Context, _ string) error {
 }
 
 func (f *fake) Escape(ctx context.Context, _ string) error {
-	return errors.Join(f.hang(ctx, "escape"), f.call("escape"))
+	return errors.Join(f.hang(ctx, "escape"), f.call("escape"), f.untried)
 }
 
 // door is the proxies of the fake.

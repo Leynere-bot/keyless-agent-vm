@@ -1,6 +1,8 @@
 package sandbox
 
 import (
+	"errors"
+	"fmt"
 	"net"
 	"path/filepath"
 	goruntime "runtime"
@@ -104,5 +106,24 @@ func TestGetsOut(t *testing.T) {
 	l.closed, l.fail = false, ""
 	if err := l.Manager.Start(ctx, "dev"); err != nil {
 		t.Error(err)
+	}
+}
+
+// Without the internet, nothing begins to work in a sandbox, but destroy still looks at what it holds and collects it.
+func TestUntried(t *testing.T) {
+	l, ctx := newLab(t), t.Context()
+	if err := l.Manager.Create(ctx, "dev"); err != nil {
+		t.Fatal(err)
+	}
+	l.untried = fmt.Errorf("%w: no site", runtime.ErrUntried)
+	if err := l.Manager.Start(ctx, "dev"); !errors.Is(err, runtime.ErrUntried) || l.vms[filepath.Base(l.home(t))] != runtime.Stopped {
+		t.Errorf("start: %v, %v", err, l.vms)
+	}
+	l.warned, l.calls = nil, nil
+	if err := l.Destroy(ctx, "dev", false); err != nil || len(l.vms) > 0 {
+		t.Errorf("destroy: %v, %v", err, l.vms)
+	}
+	if len(l.warned) == 0 || !strings.Contains(l.warned[0], "no site") || !slices.Contains(l.calls, "run") {
+		t.Errorf("destroy does not say it, or does not look: %q, %v", l.warned, l.calls)
 	}
 }

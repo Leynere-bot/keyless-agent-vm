@@ -192,6 +192,10 @@ func (m *Manager) audit(ctx context.Context, vm string, c *config.Sandbox) error
 	err := m.Runtime.Audit(ctx, vm)
 	if err == nil {
 		err = m.Runtime.Escape(ctx, vm)
+		if c == nil && errors.Is(err, runtime.ErrUntried) { // no agent will work in it, and destroy must not wait for a site
+			m.Warn(err.Error())
+			err = nil
+		}
 	}
 	if err == nil && c != nil && m.Prepare != nil {
 		if err = m.Prepare(ctx, vm, c); err != nil {

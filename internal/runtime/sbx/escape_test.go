@@ -9,9 +9,12 @@ import (
 	"os/exec"
 	goruntime "runtime"
 	"slices"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
+
+	"github.com/Leynere/keyless-agent-vm/internal/runtime"
 )
 
 func TestEscape(t *testing.T) {
@@ -49,21 +52,72 @@ func TestEscape(t *testing.T) {
 	if err := r.Escape(t.Context(), vm); err == nil {
 		t.Error("tries that did not run pass for ways that are closed")
 	}
-	r.lookup = func(context.Context, string, string) ([]netip.Addr, error) { return nil, errors.New("no network") }
-	if err := r.Escape(t.Context(), vm); err == nil || !strings.Contains(err.Error(), "no network") {
-		t.Errorf("without the address of a site: %v", err)
+}
+
+// Where this machine does not reach the site either, that the VM does not proves nothing, but a way out still counts.
+func TestUntried(t *testing.T) {
+	r, dir := stand(t)
+	if err := r.Create(t.Context(), vm, sized(2, "2G", "25G")); err != nil {
+		t.Fatal(err)
+	}
+	answers := func(a string, err error) func() {
+		return func() {
+			r.lookup = func(context.Context, string, string) ([]netip.Addr, error) {
+				at, _ := netip.ParseAddr(a)
+				return []netip.Addr{at}, err
+			}
+		}
+	}
+	unread := func(scheme string) func() {
+		return func() {
+			r.visit = func(_ context.Context, url string) error {
+				if strings.HasPrefix(url, scheme+"://") {
+					return errors.New("no answer over " + scheme)
+				}
+				return nil
+			}
+		}
+	}
+	lookup, visit := r.lookup, r.visit
+	for _, c := range []struct {
+		spoil func()
+		want  string
+	}{
+		{answers("", errors.New("no network")), "no network"},
+		{answers("0.0.0.0", nil), "not on the internet"},
+		{answers("127.0.0.1", nil), "not on the internet"},
+		{answers("::1", nil), "not on the internet"},
+		{unread("https"), "no answer over https"},
+		{unread("http"), "no answer over http"},
+	} {
+		r.lookup, r.visit = lookup, visit
+		c.spoil()
+		change(dir, func(w *world) { w.Says = "" })
+		if err := r.Escape(t.Context(), vm); !errors.Is(err, runtime.ErrUntried) || !strings.Contains(err.Error(), c.want) {
+			t.Errorf("%s: %v", c.want, err)
+		}
+		change(dir, func(w *world) { w.Says = "5\ndone\n" })
+		if err := r.Escape(t.Context(), vm); err == nil || errors.Is(err, runtime.ErrUntried) {
+			t.Errorf("%s, and the VM reaches this machine: %v", c.want, err)
+		}
 	}
 }
 
-func TestFilteredName(t *testing.T) {
-	r, _ := stand(t)
-	for _, a := range []string{"0.0.0.0", "127.0.0.1", "::1"} {
-		r.lookup = func(context.Context, string, string) ([]netip.Addr, error) {
-			return []netip.Addr{netip.MustParseAddr(a)}, nil
+func TestVisit(t *testing.T) {
+	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Location", "/503")
+		code, _ := strconv.Atoi(r.URL.Path[1:])
+		w.WriteHeader(code)
+	}))
+	defer s.Close()
+	for path, read := range map[string]bool{"/200": true, "/302": true, "/403": false, "/503": false} {
+		if err := visit(t.Context(), s.URL+path); (err == nil) != read {
+			t.Errorf("%s: %v", path, err)
 		}
-		if err := r.Escape(t.Context(), vm); err == nil || !strings.Contains(err.Error(), "not on the internet") {
-			t.Errorf("%s: %v", a, err)
-		}
+	}
+	s.Close()
+	if visit(t.Context(), s.URL+"/200") == nil {
+		t.Error("a site that does not answer is read")
 	}
 }
 

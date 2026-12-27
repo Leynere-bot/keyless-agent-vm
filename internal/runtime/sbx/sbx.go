@@ -83,6 +83,7 @@ type Runtime struct {
 	dir     string
 	way     func(vm string) (Way, error)
 	lookup  func(ctx context.Context, network, name string) ([]netip.Addr, error)
+	visit   func(ctx context.Context, url string) error // my machine reads a page of the internet
 }
 
 var _ runtime.Runtime = (*Runtime)(nil)
@@ -94,7 +95,7 @@ func New(dir string, way func(vm string) (Way, error)) (*Runtime, error) {
 	if err != nil {
 		return nil, fmt.Errorf("sbx (Docker Sandboxes) is not installed for this account: %w", err)
 	}
-	return &Runtime{command, dir, way, net.DefaultResolver.LookupNetIP}, nil
+	return &Runtime{command, dir, way, net.DefaultResolver.LookupNetIP, visit}, nil
 }
 
 // Check refuses another version of sbx, settings that open my machine, and a size that sbx cannot give.
