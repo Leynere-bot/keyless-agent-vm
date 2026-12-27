@@ -6,7 +6,7 @@
 - **Versions**: Windows 11, Docker Sandboxes (`sbx`) 0.57.0, Claude Code 2.1.357, `gh` 2.108.0
 - **Run by**: me, with the script of the [first full run](2026-12-27-first-full-run.md), completed
 
-48 rows: 46 passed, 2 were not run (T1 and W2). 38 of them passed in the first full run too, and are not told again here.
+48 rows: 46 passed, 2 were not run (T1 and W2). 38 of them passed in the first full run too, and are not told again here. T1 passed in a [later run](2026-12-27-purge-run.md).
 
 ## How to do it again
 
