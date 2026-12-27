@@ -141,6 +141,39 @@ func noWayOut(t *testing.T, r *Runtime) {
 	t.Logf("sbx policy log: %v\n%s", err, log)
 }
 
+// TestRealEscape opens the rules of its own VM, which holds nothing, a little more each time: Escape must see it.
+func TestRealEscape(t *testing.T) {
+	r, _ := onReal(t)
+	defer func() {
+		if err := r.Delete(t.Context(), vm); err != nil {
+			t.Error(err)
+		}
+	}()
+	if err := r.Create(t.Context(), vm, sized(2, "2G", "25G")); err != nil {
+		t.Fatal(err)
+	}
+	try := func() error {
+		begin := time.Now()
+		err := r.Escape(t.Context(), vm)
+		t.Logf("after %s: %v", time.Since(begin).Round(100*time.Millisecond), err)
+		return err
+	}
+	if err := try(); err != nil {
+		t.Fatal("the VM is closed, and Escape says that it is not")
+	}
+	for _, c := range []struct{ rule, want string }{{outside + ":443", "a site"}, {"**", "this machine"}} {
+		if _, err := r.call(t.Context(), nil, "policy", "allow", "network", "--sandbox", vm, c.rule); err != nil {
+			t.Fatal(err)
+		}
+		if err := try(); err == nil || !strings.Contains(err.Error(), c.want) {
+			t.Errorf("with a rule for %s, Escape does not see %s", c.rule, c.want)
+		}
+		if err := r.Audit(t.Context(), vm); err == nil {
+			t.Errorf("Audit passes a rule for %s", c.rule)
+		}
+	}
+}
+
 func TestRealSandbox(t *testing.T) {
 	r, seen := onReal(t)
 	defer func() {

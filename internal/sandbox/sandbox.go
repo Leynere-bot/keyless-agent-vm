@@ -46,7 +46,9 @@ type Manager struct {
 	// Patience is how long destroy waits for a VM to start, to answer, to hand over its transcripts and to stop: a hostile one
 	// may never do it.
 	Patience struct{ Start, Check, Collect, Stop time.Duration }
-	Warn     func(string)
+	// VPNs names those that are up on my machine: a sandbox would reach what is behind them.
+	VPNs func() []string
+	Warn func(string)
 }
 
 // Proxy gives each VM its only way out: *gate.Gate.
@@ -98,6 +100,11 @@ func logins(f *manifest.Manifest, c *config.Sandbox) error {
 
 // proxy starts the proxy of a VM once it holds the identities of a config, or as it was when the config is nil.
 func (m *Manager) proxy(ctx context.Context, vm string, c *config.Sandbox) error {
+	if c != nil && m.VPNs != nil {
+		if up := m.VPNs(); len(up) > 0 {
+			m.Warn(fmt.Sprintf("a VPN looks up on this machine (%s), and the sandbox can reach what is behind it: turn it off while the sandbox runs", strings.Join(up, ", ")))
+		}
+	}
 	if m.Identities != nil {
 		if err := m.Identities(ctx, vm, c); err != nil {
 			return err
@@ -183,6 +190,13 @@ func (m *Manager) abandon(ctx context.Context, vm string) error {
 // The config is nil when destroy starts it, only to look at what it holds.
 func (m *Manager) audit(ctx context.Context, vm string, c *config.Sandbox) error {
 	err := m.Runtime.Audit(ctx, vm)
+	if err == nil {
+		err = m.Runtime.Escape(ctx, vm)
+		if c == nil && errors.Is(err, runtime.ErrUntried) { // no agent will work in it, and destroy must not wait for a site
+			m.Warn(err.Error())
+			err = nil
+		}
+	}
 	if err == nil && c != nil && m.Prepare != nil {
 		if err = m.Prepare(ctx, vm, c); err != nil {
 			if closed := m.Proxy.Up(ctx, vm); errors.Is(closed, gate.ErrStopped) { // what it downloads cannot come: start does it later

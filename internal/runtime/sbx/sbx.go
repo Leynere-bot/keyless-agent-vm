@@ -12,6 +12,8 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"net"
+	"net/netip"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -80,6 +82,8 @@ type Runtime struct {
 	command string
 	dir     string
 	way     func(vm string) (Way, error)
+	lookup  func(ctx context.Context, network, name string) ([]netip.Addr, error)
+	visit   func(ctx context.Context, url string) error // my machine reads a page of the internet
 }
 
 var _ runtime.Runtime = (*Runtime)(nil)
@@ -91,10 +95,11 @@ func New(dir string, way func(vm string) (Way, error)) (*Runtime, error) {
 	if err != nil {
 		return nil, fmt.Errorf("sbx (Docker Sandboxes) is not installed for this account: %w", err)
 	}
-	return &Runtime{command, dir, way}, nil
+	return &Runtime{command, dir, way, net.DefaultResolver.LookupNetIP, visit}, nil
 }
 
-// Check refuses another version of sbx, settings that open my machine, and a size that sbx cannot give.
+// Check refuses another version of sbx, settings that open my machine, a size that sbx cannot give, and to go on while Escape
+// could not pass: rebuild deletes a VM after it, and create asks for logins.
 func (r *Runtime) Check(ctx context.Context, c *config.Sandbox) error {
 	if c.Resources.CPUs > goruntime.NumCPU() {
 		return fmt.Errorf("resources.cpus: this machine has %d", goruntime.NumCPU())
@@ -109,7 +114,11 @@ func (r *Runtime) Check(ctx context.Context, c *config.Sandbox) error {
 	if _, err := dockerDisk(c); err != nil {
 		return err
 	}
-	return r.host(ctx)
+	if err := r.host(ctx); err != nil {
+		return err
+	}
+	_, err = r.reach(ctx)
+	return err
 }
 
 // dockerDisk is what is left of the disk for Docker, in GB.

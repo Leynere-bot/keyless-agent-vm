@@ -50,6 +50,8 @@ type fake struct {
 	log     string          // the file of the proxies' log, if any
 	ends    error           // how a terminal does
 	broken  error           // what an audit says
+	untried error           // what the tries of the ways around the proxy say
+	unread  error           // why this machine does not read the site of these tries, which a check says first
 }
 
 func (f *fake) call(name string) error {
@@ -68,7 +70,7 @@ func (f *fake) Check(_ context.Context, c *config.Sandbox) error {
 	if c.Resources.CPUs > 64 {
 		return errors.New("too many processors")
 	}
-	return f.call("check")
+	return errors.Join(f.call("check"), f.unread)
 }
 
 func (f *fake) Create(ctx context.Context, vm string, _ *config.Sandbox) error {
@@ -137,6 +139,10 @@ func (f *fake) Audit(ctx context.Context, _ string) error {
 		f.onAudit()
 	}
 	return errors.Join(f.hang(ctx, "audit"), f.call("audit"), f.broken)
+}
+
+func (f *fake) Escape(ctx context.Context, _ string) error {
+	return errors.Join(f.hang(ctx, "escape"), f.call("escape"), f.untried)
 }
 
 // door is the proxies of the fake.
@@ -594,6 +600,13 @@ func TestRebuild(t *testing.T) {
 		t.Errorf("a sandbox is destroyed for a config that is refused: %v", err)
 	}
 	l.config(t, "dev", 3)
+	l.unread = fmt.Errorf("%w: no site", runtime.ErrUntried)
+	for _, force := range []bool{false, true} {
+		if err := l.Rebuild(ctx, "dev", force); !errors.Is(err, runtime.ErrUntried) || l.home(t) != before || l.vms[filepath.Base(before)] != runtime.Running {
+			t.Errorf("a sandbox is destroyed, or stopped, when its next self-test cannot pass (force: %v): %v, %v", force, err, l.vms)
+		}
+	}
+	l.unread = nil
 	if err := l.Rebuild(ctx, "dev", false); err != nil || len(l.vms) != 1 || l.home(t) == before {
 		t.Errorf("%v, %v", err, l.vms)
 	}
@@ -684,7 +697,7 @@ func TestHangs(t *testing.T) {
 
 // Nor does one that never starts, or never stops.
 func TestHangingRuntime(t *testing.T) {
-	for _, call := range []string{"start", "audit", "stop"} {
+	for _, call := range []string{"start", "audit", "escape", "stop"} {
 		l, ctx := newLab(t), t.Context()
 		if err := errors.Join(l.Manager.Create(ctx, "dev"), l.Manager.Stop(ctx, "dev")); err != nil {
 			t.Fatal(err)
@@ -1069,8 +1082,8 @@ func TestProxyFollowsTheVM(t *testing.T) {
 	prepared := 0
 	l.Prepare = func(_ context.Context, _ string, c *config.Sandbox) error {
 		prepared++
-		if c.Name != "dev" || l.calls[len(l.calls)-1] != "audit" {
-			t.Errorf("not prepared right after the audit, or from another config: %v", l.calls)
+		if c.Name != "dev" || l.calls[len(l.calls)-1] != "escape" {
+			t.Errorf("not prepared right after the audit and the tries, or from another config: %v", l.calls)
 		}
 		return l.call("prepare")
 	}

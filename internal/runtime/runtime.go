@@ -2,6 +2,7 @@ package runtime
 
 import (
 	"context"
+	"errors"
 	"io"
 
 	"github.com/Leynere/keyless-agent-vm/internal/config"
@@ -17,9 +18,14 @@ const (
 	Stopped State = "stopped"
 )
 
+// ErrUntried says that my machine does not reach the internet itself, so that a VM that does not either proves nothing. Escape
+// gives it when it found no way out.
+var ErrUntried = errors.New("whether the VM reaches the internet without its proxy cannot be tried")
+
 // Runtime is what the core asks of a runtime. A VM is named by the core.
 type Runtime interface {
-	// Check refuses a version that is not the pinned one, and a config that this runtime cannot honor.
+	// Check refuses a version that is not the pinned one, and a config that this runtime cannot honor. It fails with ErrUntried
+	// when Escape would, before anything is made or deleted.
 	Check(ctx context.Context, c *config.Sandbox) error
 	// Create makes a VM and starts it, with nothing of my machine inside and no way out but its port of the proxy.
 	Create(ctx context.Context, vm string, c *config.Sandbox) error
@@ -32,6 +38,8 @@ type Runtime interface {
 	// Audit reads from outside the VM what it shares with my machine and where its traffic goes, and refuses any
 	// difference with what Create made.
 	Audit(ctx context.Context, vm string) error
+	// Escape has a running VM try to reach the internet and my machine without its proxy, and fails if it can, or with ErrUntried.
+	Escape(ctx context.Context, vm string) error
 	// Run runs a command as the agent's user in a running VM, each argument passed as it is, and fails if it does. What it
 	// writes comes from the VM: it is hostile.
 	Run(ctx context.Context, vm string, in io.Reader, out io.Writer, command ...string) error
