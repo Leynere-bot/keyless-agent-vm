@@ -10,7 +10,11 @@ What was tried for real, and what was seen, so that someone else can check a cla
 | A protection holds | The attack, tried, and its refusal | A page here, linked from the [threat model](../../THREAT_MODEL.md) |
 | A choice of design | The trial behind it | Its [ADR](../adr/) |
 
-There is no page yet. The runs made before this folder are told in their pull requests (#16, #21), and the first page comes with the next full run. The trials F1 to F3 stay in their ADRs.
+Pages:
+
+- [2026-12-27, first full run](2026-12-27-first-full-run.md): from `create` to `destroy`, with a task from the Claude app
+
+The runs made before this folder are told in their pull requests (#16, #21). The trials F1 to F3 stay in their ADRs.
 
 ## Rules
 
