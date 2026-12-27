@@ -84,6 +84,16 @@ func TestPrepare(t *testing.T) {
 	}
 }
 
+// keep writes a file and has it open for a moment more: Windows does not delete it until then.
+func keep(path, text string) error {
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0o600)
+	if err == nil {
+		_, err = f.WriteString(text)
+	}
+	time.AfterFunc(20*time.Millisecond, func() { _ = f.Close() })
+	return err
+}
+
 func TestAgents(t *testing.T) {
 	c := &config.Sandbox{Name: "dev", Agents: config.Agents{ClaudeCode: &config.ClaudeCode{}}}
 	for _, k := range []struct {
@@ -101,7 +111,7 @@ func TestAgents(t *testing.T) {
 		s := made(&k.f)
 		s.Quarantine, s.Handover = t.TempDir(), t.TempDir()
 		in, out := filepath.Join(s.Handover, "sign-in-dev.txt"), filepath.Join(s.Quarantine, "sign-in-dev.txt")
-		if err := os.WriteFile(in, []byte("an-older-code-that-nobody-wants"), 0o600); err != nil {
+		if err := keep(in, "an-older-code-that-nobody-wants"); err != nil {
 			t.Fatal(err)
 		}
 		asked := ""
@@ -121,7 +131,7 @@ func TestAgents(t *testing.T) {
 						}
 						time.Sleep(time.Millisecond)
 					}
-					_ = os.WriteFile(in, []byte("\ufeff"+good+"\r\n"), 0o600)
+					_ = keep(in, "\ufeff"+good+"\r\n")
 				}()
 			}
 		}

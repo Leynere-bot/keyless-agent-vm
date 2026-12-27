@@ -258,11 +258,12 @@ func (s *Setup) Revoke(ctx context.Context, vm string, force bool) error {
 	if strings.TrimSpace(from.odd) != "" {
 		return fmt.Errorf("%s cannot be read, or holds something else than a GitHub token alone: revoke the token that may be in it, delete the file, then go on", from.path)
 	}
-	if err := s.dropRefused(ctx, vm, held); err != nil {
-		return err
-	}
+	err = s.dropRefused(ctx, vm, held)
 	if force && len(held.Tokens) > 0 {
-		return fmt.Errorf("GitHub still takes %d of the tokens named %s", len(held.Tokens), short(vm))
+		return errors.Join(fmt.Errorf("%d left of the tokens named %s", len(held.Tokens), short(vm)), err)
+	}
+	if err != nil {
+		return err
 	}
 	for len(held.Tokens) > 0 {
 		s.Say(fmt.Sprintf("Revoke the GitHub tokens named %s, signed in to GitHub as the bot: https://github.com/settings/tokens\n%d left. This goes on once GitHub refuses them, and stops after %v without a change: destroy can be run again. With --force, it does not wait, and they still work.", short(vm), len(held.Tokens), revoking))
@@ -289,20 +290,19 @@ func (s *Setup) nextRefused(ctx context.Context, vm string, held *github.Identit
 	return nil
 }
 
-func (s *Setup) dropRefused(ctx context.Context, vm string, held *github.Identity) error {
+// dropRefused looks once at each token. One that GitHub gives no answer for does not keep it from the others.
+func (s *Setup) dropRefused(ctx context.Context, vm string, held *github.Identity) (failed error) {
 	for _, token := range slices.Clone(held.Tokens) {
 		gone, err := github.Revoked(ctx, s.Client, token)
-		if err != nil {
-			return err
-		}
-		if gone {
+		failed = errors.Join(failed, err)
+		if err == nil && gone {
 			held.Drop(token)
 			if err := s.Tokens.KeepGitHub(vm, held); err != nil {
 				return err
 			}
 		}
 	}
-	return nil
+	return failed
 }
 
 // hub sets git and gh up in the VM.

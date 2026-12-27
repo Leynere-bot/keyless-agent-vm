@@ -21,7 +21,7 @@ func (s *Setup) signIn(ctx context.Context, vm, name string) error {
 	file := "sign-in-" + name + ".txt"
 	out, in := filepath.Join(s.Quarantine, file), filepath.Join(s.Handover, file)
 	for _, old := range []string{out, in} {
-		if err := os.Remove(old); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		if err := taken(old); err != nil {
 			return err
 		}
 	}
@@ -84,9 +84,13 @@ func (s *Setup) code(ctx context.Context, path, verifier string) (claudecode.Cod
 
 var often = time.Second
 
-// taken deletes a file of the hand-over folder once what it held is taken. What wrote it, or an antivirus, may still have it open.
+// taken deletes a file that hands something over, if it is there. What wrote it, or an antivirus, may still have it open.
 func taken(path string) error {
-	return disk.RetryFor(10*time.Second, func() error { return os.Remove(path) })
+	err := disk.RetryFor(10*time.Second, func() error { return os.Remove(path) })
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	return err
 }
 
 // handedOver reads what a file of the hand-over folder holds. One that is not there, or not whole yet, is no error.

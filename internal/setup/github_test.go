@@ -465,22 +465,25 @@ func TestRevoke(t *testing.T) {
 	}
 	l.down = false
 
-	// Forced: one look, and nobody is waited for.
-	l.i.Tokens = []string{token("a"), token("w"), token("x")} // GitHub refuses the last one
-	l.said = nil
-	begun := time.Now()
-	if err := l.Revoke(t.Context(), vm, true); err == nil || !strings.Contains(err.Error(), "2 of the tokens") || len(l.said) != 0 || time.Since(begun) > revoking/2 {
-		t.Errorf("forced: %v, %q", err, l.said)
+	defer func(before time.Duration) { revoking = before }(revoking)
+	revoking = 20 * time.Millisecond
+
+	// Forced: one look at each, also when GitHub gives no answer for the first one, and nobody is waited for.
+	for _, fails := range []int64{0, 1} {
+		l.i.Tokens = []string{token("a"), token("w"), token("x")} // it refuses the last one
+		l.said = nil
+		l.fails.Store(fails)
+		if err := l.Revoke(t.Context(), vm, true); err == nil || !strings.Contains(err.Error(), "2 left") || len(l.said) != 0 {
+			t.Errorf("forced, %d failed: %v, %q", fails, err, l.said)
+		}
+		l.holds(t, token("a"), token("w"))
 	}
-	l.holds(t, token("a"), token("w"))
 	l.i.Tokens = []string{token("x")}
 	if err := l.Revoke(t.Context(), vm, true); err != nil {
 		t.Errorf("forced, with none that works: %v", err)
 	}
 	l.i.Tokens = []string{token("a")}
 
-	defer func(before time.Duration) { revoking = before }(revoking)
-	revoking = 20 * time.Millisecond
 	if err := l.Revoke(t.Context(), vm, false); err == nil {
 		t.Error("a token that its owner never revokes")
 	}
