@@ -910,7 +910,7 @@ Decided on 2026-12-26 (D16), as [Private repos](#private-repos) describes. Numbe
 - [ ] `CONTRIBUTING.md`: how to write a runtime, agent, identity or secret-store adapter, from the contracts of [Adapters](#adapters); one good first issue per missing adapter.
 - [ ] `THREAT_MODEL.md` updated with what M1 to M7 and M9 measured.
 
-**Done when**: on a clean account, `create`, `attach` and `destroy` run from the README alone, with the log attached to the issue once its identifiers are replaced by placeholders; a good first issue exists for each missing adapter; `THREAT_MODEL.md` records each measure of M1 to M7 and M9 next to the item it covers.
+**Done when**: on a clean account, `create`, `attach` and `destroy` run from the README alone, with its page in [docs/evidence](evidence/README.md); a good first issue exists for each missing adapter; `THREAT_MODEL.md` records each measure of M1 to M7 and M9 next to the item it covers.
 
 **Effort**: 0.5 d
 
