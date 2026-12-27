@@ -142,8 +142,9 @@ type Server struct {
 	// Public finds my public addresses. The first time, there must be one.
 	Public func(context.Context) ([]netip.Addr, error)
 
-	tick, age time.Duration // of side, for the tests
-	bound     func()        // called once a stop finds this process, for the tests
+	tick, age time.Duration              // of side, for the tests
+	nics      func() ([]net.Addr, error) // the same
+	bound     func()                     // called once a stop finds this process, for the tests
 }
 
 // Serve is the process of a proxy, until ctx ends or stop is asked for. It calls ready once it answers, and ends when that
@@ -191,7 +192,10 @@ func (s *Server) Serve(ctx context.Context, ready func() error) error {
 	if err != nil {
 		return err
 	}
-	side := &side{find: s.Public, nics: net.InterfaceAddrs, tick: cmp.Or(s.tick, 10*time.Second), age: cmp.Or(s.age, 5*time.Minute)}
+	side := &side{find: s.Public, nics: s.nics, tick: cmp.Or(s.tick, 10*time.Second), age: cmp.Or(s.age, 5*time.Minute)}
+	if side.nics == nil {
+		side.nics = net.InterfaceAddrs
+	}
 	// The port says that no other process serves this sandbox: the socket and the log are then ours.
 	l, err := (&net.ListenConfig{}).Listen(ctx, "tcp", net.JoinHostPort("127.0.0.1", strconv.Itoa(held.Port)))
 	if err != nil {
@@ -483,12 +487,25 @@ func (s *side) readCards() error {
 	if err != nil {
 		return err
 	}
-	s.cards, s.read = nil, time.Now()
+	var cards []netip.Addr
 	for _, a := range addrs {
-		if p, err := netip.ParsePrefix(a.String()); err == nil {
-			s.cards = append(s.cards, p.Addr())
+		var ip net.IP
+		switch a := a.(type) {
+		case *net.IPNet:
+			ip = a.IP
+		case *net.IPAddr: // an anycast one, on Windows
+			ip = a.IP
 		}
+		card, ok := netip.AddrFromSlice(ip)
+		if !ok {
+			return fmt.Errorf("one of them is not an IP address, but a %T", a)
+		}
+		cards = append(cards, card.Unmap())
 	}
+	if len(cards) == 0 { // a machine has at least its own, 127.0.0.1
+		return errors.New("there is none")
+	}
+	s.cards, s.read = cards, time.Now()
 	return nil
 }
 

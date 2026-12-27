@@ -687,6 +687,13 @@ func TestServeEnds(t *testing.T) {
 			t.Error(err)
 		}
 	})
+	t.Run("the network cards cannot be read", func(t *testing.T) {
+		g, unread := made(t), errors.New("no list")
+		ended := serving(t, g, &Server{Public: found, nics: func() ([]net.Addr, error) { return nil, unread }}, func() error { t.Error("ready"); return nil })
+		if err := end(t, ended); !errors.Is(err, unread) {
+			t.Error(err)
+		}
+	})
 	t.Run("it comes between the stop and the end of the vault", func(t *testing.T) {
 		g, looks := made(t), make(chan struct{})
 		var ended <-chan error
@@ -1117,22 +1124,28 @@ func TestSide(t *testing.T) {
 
 // A sandbox does not start while the addresses of my network cards are not known, and a later failure keeps the known ones.
 func TestCards(t *testing.T) {
-	card := netip.AddrFrom4([4]byte{1, 1, 1, 1})
+	card, anycast := netip.AddrFrom4([4]byte{1, 1, 1, 1}), netip.AddrFrom4([4]byte{1, 0, 0, 1})
+	all := []net.Addr{&net.IPNet{IP: card.AsSlice(), Mask: net.CIDRMask(24, 32)}, &net.IPAddr{IP: anycast.AsSlice()}}
+	var addrs []net.Addr
 	var fails error
 	s := &side{
 		find: func(context.Context) ([]netip.Addr, error) {
 			return []netip.Addr{netip.AddrFrom4([4]byte{8, 8, 8, 8})}, nil
 		},
-		nics: func() ([]net.Addr, error) {
-			return []net.Addr{&net.IPNet{IP: card.AsSlice(), Mask: net.CIDRMask(24, 32)}}, fails
-		},
+		nics: func() ([]net.Addr, error) { return addrs, fails },
 	}
 	fails = errors.New("no list")
 	if err := s.look(t.Context()); err == nil || !strings.Contains(err.Error(), "no list") {
 		t.Errorf("cards that cannot be read pass: %v", err)
 	}
 	fails = nil
-	if err := s.look(t.Context()); err != nil || s.now().Refused(card) == nil {
+	for _, addrs = range [][]net.Addr{nil, {all[0], &net.IPNet{}}, {&net.UnixAddr{Name: "x"}}} {
+		if s.look(t.Context()) == nil {
+			t.Errorf("cards with these addresses pass: %v", addrs)
+		}
+	}
+	addrs = all
+	if err := s.look(t.Context()); err != nil || s.now().Refused(card) == nil || s.now().Refused(anycast) == nil {
 		t.Errorf("the address of a card is not refused: %v", err)
 	}
 	fails = errors.New("no list")
