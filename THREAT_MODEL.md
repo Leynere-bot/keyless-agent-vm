@@ -66,7 +66,7 @@ An AI coding agent is root in a VM. It reads web pages, issues and repos, so **I
 | C11 | My accounts, or an organization's data, used through the Claude login | The proxy adds it only to Claude Code's own calls and remote control's, and refuses connectors, cloud sessions and my other sessions. No repo or data of that organization enters a sandbox | Seen in F2; M4 |
 | C12 | An agent taken over in one sandbox instructing another, or a session of mine | Every sandbox and my own sessions refuse messages from other sessions; the tools are denied, and the proxy refuses the calls | The proxy's refusal seen in F2, the one on the receiving side not shown; M4, M6 |
 | C13 | A credential left behind by a `destroy` that failed | A manifest written before each resource is made; `destroy` runs again from it, and ends only once the GitHub token is refused: its owner alone can revoke it. `--force` goes on without, and says which one may still work | [Shown on 2026-12-27](docs/evidence/2026-12-27-first-full-run.md) for the wait on the GitHub token; the rest: M2, M4 |
-| C14 | A sandbox, or the CLI's account, in doubt | `rebuild` with new identities; for the account, a recovery of its own: account made again, credentials rotated, the bot's tokens revoked | M2; recovery: [Isolation](docs/plan.md#isolation) |
+| C14 | A sandbox, or the CLI's account, in doubt | `rebuild` with new identities; for the account, a recovery of its own: account made again, credentials rotated, the bot's tokens revoked | [Shown on 2026-12-27](docs/evidence/2026-12-27-purge-run.md) for `rebuild`; recovery: [Isolation](docs/plan.md#isolation) |
 
 ### GitHub
 
@@ -81,9 +81,9 @@ An AI coding agent is root in a VM. It reads web pages, issues and repos, so **I
 | C21 | A rule of the proxy or of `cp` quietly weakened | Each refusal is a test that runs on every pull request, the code that reads hostile input is fuzzed, and I review | With each entry |
 | C22 | A required check faked | Checks pinned to GitHub Actions as their source; commit statuses refused by the proxy | Once F4's checks are required; M4 |
 | C23 | A repo's secrets read by a pushed workflow | No `workflow` scope; secrets only in environments that need my approval | No secret here; the refused push seen in F3 |
-| C24 | The bot's account used beyond its work: repos, forks, gists, invitations, settings of its fork, comments elsewhere | Only the writes on the proxy's list pass; in GraphQL, `createPullRequest` alone, on an upstream. `destroy` says what would outlast the token on its forks | [Shown on 2026-12-27](docs/evidence/2026-12-27-first-full-run.md) for a setting of its fork, and [for another mutation of GraphQL](docs/evidence/2026-12-27-second-full-run.md); the rest: M4, M5 |
+| C24 | The bot's account used beyond its work: repos, forks, gists, invitations, settings of its fork, comments elsewhere | Only the writes on the proxy's list pass; in GraphQL, `createPullRequest` alone, on an upstream. `destroy` says what would outlast the token on its forks | [Shown on 2026-12-27](docs/evidence/2026-12-27-first-full-run.md) for a setting of its fork, and [for another mutation of GraphQL](docs/evidence/2026-12-27-second-full-run.md), and [for what `destroy` says](docs/evidence/2026-12-27-purge-run.md) of a deploy key; the rest: M4, M5 |
 | C25 | On a repo in fork mode, the bot starting a workflow | Its pull requests' workflows wait for my approval; no workflow here is started by a comment or a review | In place here |
-| C26 | An injection kept in a branch, coming back in another sandbox | Each sandbox pushes only to its own branches, `rebuild --purge` deletes them, and agents never continue another's | M4 |
+| C26 | An injection kept in a branch, coming back in another sandbox | Each sandbox pushes only to its own branches, `rebuild --purge` deletes them, and agents never continue another's | [Shown on 2026-12-27](docs/evidence/2026-12-27-purge-run.md) for the purge; the rest: M4 |
 
 ### The infrastructure
 
