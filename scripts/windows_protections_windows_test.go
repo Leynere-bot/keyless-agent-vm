@@ -11,6 +11,7 @@ import (
 	"net/netip"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync/atomic"
@@ -149,6 +150,19 @@ func TestCheckChangesNothing(t *testing.T) {
 	}
 	if after := settings(t); after != before {
 		t.Errorf("before:\n%s\nafter:\n%s", before, after)
+	}
+}
+
+// A 32-bit PowerShell sees another HKLM:\SOFTWARE: undo would not find there what apply kept.
+func TestRefuses32Bits(t *testing.T) {
+	host := filepath.Join(os.Getenv("SystemRoot"), "SysWOW64", "WindowsPowerShell", "v1.0", "powershell.exe")
+	if _, err := os.Stat(host); err != nil {
+		t.Skip("no 32-bit PowerShell on this machine")
+	}
+	out, err := exec.Command(host, "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", "windows-protections.ps1", "check").CombinedOutput() //nolint:gosec // Windows' own PowerShell
+	var exit *exec.ExitError
+	if !errors.As(err, &exit) || exit.ExitCode() != 2 || !strings.Contains(string(out), "64-bit") {
+		t.Errorf("check in 32 bits: %v\n%s", err, out)
 	}
 }
 

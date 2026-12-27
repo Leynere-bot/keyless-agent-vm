@@ -26,6 +26,12 @@ $env:PSModulePath = "$PSHOME\Modules"
 Set-StrictMode -Version 2
 $ErrorActionPreference = 'Stop'
 
+# Windows shows a 32-bit program another HKLM:\SOFTWARE: undo would not find there what a 64-bit apply kept.
+if ([Environment]::Is64BitOperatingSystem -and -not [Environment]::Is64BitProcess) {
+    Write-Output "This is the 32-bit PowerShell: run the script in the 64-bit one, 'Windows PowerShell' without (x86). Nothing was changed."
+    exit 2
+}
+
 $rule = 'keyless-agent-vm-no-smb-to-internet'
 $ports = @('139', '445')
 # The internet is all but these. Windows' own word for it, "Internet", depends on what it takes for an intranet.
