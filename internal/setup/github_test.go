@@ -47,10 +47,10 @@ func (s *site) RoundTrip(r *http.Request) (*http.Response, error) {
 		"/repos/owner/project":   `{"full_name":"owner/project","node_id":"R_up","private":false}`,
 		"/repos/the-bot/project": `{"full_name":"the-bot/project","node_id":"R_fork","private":false,"parent":{"full_name":"owner/project"}}`,
 	}[r.URL.Path]
-	if s.left != nil && text == "" {
-		if text = s.left[r.URL.Path]; text == "" {
-			text = "[]"
-		}
+	if own := s.left[r.URL.Path]; own != "" {
+		text = own
+	} else if s.left != nil && text == "" {
+		text = "[]"
 	}
 	if r.Method != http.MethodGet && ok {
 		s.wrote = append(s.wrote, r.Method+" "+r.URL.Path)
@@ -641,6 +641,19 @@ func TestPurgeGoesOn(t *testing.T) {
 	l.i.Forks = append(l.i.Forks, github.Repo{Name: "the-bot/gone", ID: "R_gone"})
 	if err := l.purge(t); err == nil || !strings.Contains(err.Error(), "the-bot/gone is no more") || deleted(l) != 1 {
 		t.Errorf("a fork that is gone keeps the others from being looked at, or is not said: %v, %q", err, l.wrote)
+	}
+	for _, works := range []bool{true, false} {
+		l = newHub(t)
+		l.leave()
+		l.left["/users/the-bot/repos"] = `[{"full_name":"the-bot/blocked","owner":{"login":"the-bot"}},{"full_name":"the-bot/project","owner":{"login":"the-bot"}}]`
+		l.left["/user/repos"] = l.left["/users/the-bot/repos"]
+		l.left["/repos/the-bot/blocked/git/matching-refs/heads/bot/dev-0a1b2c3d"] = "x"
+		if !works {
+			delete(l.takes, token("a"))
+		}
+		if err := l.purge(t); err == nil || !strings.Contains(err.Error(), "the-bot/blocked") || (deleted(l) == 1) != works || !strings.Contains(strings.Join(l.said, "\n"), "the-bot/project bot/dev-0a1b2c3d/work") {
+			t.Errorf("a fork that cannot be read keeps the others, or is not said (a token works: %t): %v, %q, %q", works, err, l.wrote, l.said)
+		}
 	}
 	l = newHub(t)
 	l.leave()

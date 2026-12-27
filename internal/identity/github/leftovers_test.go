@@ -1,6 +1,7 @@
 package github
 
 import (
+	"context"
 	"errors"
 	"io"
 	"net/http"
@@ -86,11 +87,8 @@ func TestPushed(t *testing.T) {
 		return h
 	}
 	get := func(h *hub, token, branches string) ([]Branch, error) {
-		got, missing, err := held.Pushed(t.Context(), &http.Client{Transport: h}, token, branches)
-		if len(missing) > 0 {
-			err = errors.Join(err, errors.New(missing[0]))
-		}
-		return got, err
+		got, unseen, err := held.Pushed(t.Context(), &http.Client{Transport: h}, token, branches)
+		return got, errors.Join(err, unseen)
 	}
 	want := []Branch{{"The-Bot/project", mark + "work"}}
 	if got, err := get(full(), works, mark); err != nil || !slices.Equal(got, want) {
@@ -130,6 +128,58 @@ func TestPushed(t *testing.T) {
 			t.Errorf("%s: %+v", name, got)
 		}
 	}
+}
+
+// What cannot be read on one fork does not hide the others, and is said.
+func TestPushedGoesOn(t *testing.T) {
+	const tool, project = "/repos/The-Bot/tool/git/matching-refs/heads/bot/dev-a1", "/repos/The-Bot/project/git/matching-refs/heads/bot/dev-a1"
+	work := []Branch{{"The-Bot/project", mark + "work"}}
+	for name, c := range map[string]struct {
+		change func(*hub)
+		want   []Branch
+		unseen string
+		fails  bool
+	}{
+		"a fork that is blocked":     {func(h *hub) { h.status[tool] = 451 }, work, "The-Bot/tool", false},
+		"an answer that is not read": {func(h *hub) { h.answers[tool] = "x" }, work, "The-Bot/tool", false},
+		"the token is refused":       {func(h *hub) { h.status[tool] = 401 }, nil, "", true},
+		"a branch with a strange name": {func(h *hub) {
+			h.answers[tool] = `[{"ref":"refs/heads/bot/dev-a1/a b"},{"ref":"refs/heads/bot/dev-a1/c"}]`
+		}, []Branch{{"The-Bot/tool", mark + "c"}, work[0]}, `"bot/dev-a1/a b"`, false},
+	} {
+		h := forks() // tool is read first
+		h.answers[project] = `[{"ref":"refs/heads/bot/dev-a1/work"}]`
+		c.change(h)
+		got, unseen, err := held.Pushed(t.Context(), &http.Client{Transport: h}, works, mark)
+		if (err != nil) != c.fails || !slices.Equal(got, c.want) || (unseen != nil) != (c.unseen != "") || unseen != nil && !strings.Contains(unseen.Error(), c.unseen) {
+			t.Errorf("%s: %+v, %v, %v", name, got, unseen, err)
+		}
+	}
+
+	ctx, end := context.WithCancel(t.Context())
+	h := &ending{hub: forks(), at: tool, end: end}
+	if _, _, err := held.Pushed(ctx, &http.Client{Transport: h}, works, mark); !errors.Is(err, context.Canceled) || h.after != 0 {
+		t.Errorf("interrupted: %v, then %d requests", err, h.after)
+	}
+}
+
+// ending is a hub whose reader is interrupted at a path.
+type ending struct {
+	*hub
+	at    string
+	end   func()
+	after int
+}
+
+func (e *ending) RoundTrip(r *http.Request) (*http.Response, error) {
+	if r.Context().Err() != nil {
+		e.after++
+	}
+	if r.URL.Path == e.at {
+		e.end()
+		return nil, r.Context().Err()
+	}
+	return e.hub.RoundTrip(r)
 }
 
 // written answers reads as a hub, each write with a status, and keeps what was asked.

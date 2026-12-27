@@ -344,13 +344,13 @@ func (s *Setup) Purge(ctx context.Context, vm string, taking func() error) error
 	failed := s.dropRefused(ctx, vm, held)
 	token := working(held)
 	for look := 1; ; look++ {
-		left, missing, err := held.Pushed(ctx, s.Client, token, branches)
+		left, unseen, err := held.Pushed(ctx, s.Client, token, branches)
 		if err != nil {
 			return errors.Join(err, failed)
 		}
 		if len(left) == 0 {
-			if len(missing) > 0 {
-				return fmt.Errorf("%s is no more among the bot's repos: look there yourself. Nothing is left on the others", strings.Join(missing, ", "))
+			if unseen != nil {
+				return fmt.Errorf("nothing else is left on the bot's forks, but look at this yourself:\n%w", unseen)
 			}
 			s.Say("GitHub: no branch " + branches + "* is left on the bot's forks")
 			return nil
@@ -361,10 +361,10 @@ func (s *Setup) Purge(ctx context.Context, vm string, taking func() error) error
 		}
 		s.Say(text)
 		if token == "" {
-			return fmt.Errorf("no token of this sandbox works any more to delete them with: save a new one of the bot alone in %s, or delete them yourself, then go on", from.path)
+			return errors.Join(fmt.Errorf("no token of this sandbox works any more to delete them with: save a new one of the bot alone in %s, or delete them yourself, then go on", from.path), unseen)
 		}
 		if look == looks {
-			return errors.New("GitHub still shows them")
+			return errors.Join(errors.New("GitHub still shows them"), unseen)
 		}
 		row := 0
 		var kept error
@@ -379,7 +379,7 @@ func (s *Setup) Purge(ctx context.Context, vm string, taking func() error) error
 			row = 0
 		}
 		if kept != nil {
-			return kept
+			return errors.Join(kept, unseen)
 		}
 		if err := pause(ctx); err != nil {
 			return err

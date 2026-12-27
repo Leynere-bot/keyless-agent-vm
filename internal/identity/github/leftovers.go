@@ -102,9 +102,10 @@ type Branch struct{ Fork, Name string }
 
 func (b Branch) String() string { return b.Fork + " " + b.Name }
 
-// Pushed finds, on all the repos of the bot, the branches whose names start with this: those of one sandbox. It also gives the
-// forks that are not among them any more. With no token, it reads what is public.
-func (i *Identity) Pushed(ctx context.Context, client *http.Client, token, branches string) (pushed []Branch, missing []string, err error) {
+// Pushed finds, on all the repos of the bot, the branches whose names start with this: those of one sandbox. What it could not
+// look at does not keep it from the rest, and is in unseen: a fork that is not among them any more, or that GitHub does not let
+// it read. With no token, it reads what is public.
+func (i *Identity) Pushed(ctx context.Context, client *http.Client, token, branches string) (pushed []Branch, unseen, err error) {
 	if !prefix.MatchString(branches) {
 		return nil, nil, fmt.Errorf("%q is not what the branches of a sandbox start with", branches)
 	}
@@ -113,13 +114,20 @@ func (i *Identity) Pushed(ctx context.Context, client *http.Client, token, branc
 	if err != nil {
 		return nil, nil, err
 	}
+	for _, fork := range missing {
+		unseen = errors.Join(unseen, fmt.Errorf("%s is no more among the bot's repos", fork))
+	}
 	own := &rules{Access: Access{Branches: branches}}
 	for _, fork := range forks {
 		var refs []struct {
 			Ref string `json:"ref"`
 		}
 		if _, err := a.read(ctx, "/repos/"+fork+"/git/matching-refs/heads/"+strings.TrimSuffix(branches, "/"), &refs); err != nil {
-			return nil, nil, err
+			if errors.Is(err, ErrRefused) || ctx.Err() != nil { // it is the same for the others
+				return nil, nil, err
+			}
+			unseen = errors.Join(unseen, fmt.Errorf("the branches of %s were not read: %w", fork, err))
+			continue
 		}
 		for _, r := range refs {
 			name := strings.TrimPrefix(r.Ref, "refs/heads/")
@@ -127,12 +135,13 @@ func (i *Identity) Pushed(ctx context.Context, client *http.Client, token, branc
 				continue // of a sandbox whose id only starts in the same way
 			}
 			if !own.ownBranch(name) {
-				return nil, nil, fmt.Errorf("%s has a branch of this sandbox whose name this version does not read: %q", fork, name)
+				unseen = errors.Join(unseen, fmt.Errorf("%s has a branch of this sandbox whose name this version does not read: %q", fork, name))
+				continue
 			}
 			pushed = append(pushed, Branch{fork, name})
 		}
 	}
-	return pushed, missing, nil
+	return pushed, unseen, nil
 }
 
 // Delete closes the pull requests that the bot opened from a branch, then deletes it: GitHub then closes those that somebody else
