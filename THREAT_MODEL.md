@@ -5,6 +5,7 @@ What a sandbox protects, against what, and what it does not. It is written befor
 - **Seen in F1**: tried on Docker Sandboxes, with a test proxy, on 2026-12-22 and 2026-12-23 ([ADR 0001](docs/adr/0001-runtime.md)).
 - **Seen in F2**: the same, with Claude Code's login confined, from 2026-12-23 to 2026-12-26 ([ADR 0002](docs/adr/0002-agents.md)).
 - **Seen in F3**: the same, with the bot's GitHub token, on 2026-12-26 ([ADR 0003](docs/adr/0003-github-identity.md)).
+- **Shown on `<date>`**: tried on a real sandbox made by the CLI, with a link to its page in [docs/evidence](docs/evidence/README.md).
 - **In place**: a setting, an account or a check that already works, on GitHub or on my machine.
 - **M1 to M9, F4, F5, I1 to I3**: comes with that entry of the [plan](docs/plan.md).
 

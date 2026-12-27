@@ -687,6 +687,7 @@ keyless-agent-vm/
 ├── docs/
 │   ├── plan.md                    this file, copied in at F0
 │   ├── publishing-checklist.md    what never goes public, and the placeholders (F0)
+│   ├── evidence/                  what was tried for real, one page for each run
 │   └── adr/                       F1 runtime, F2 agents, F3 GitHub identity…
 ├── README.md  CONTRIBUTING.md  SECURITY.md  THREAT_MODEL.md  LICENSE (Apache-2.0)
 ├── AGENTS.md  CLAUDE.md           the agents' instructions (M7, first version with F4)
@@ -905,10 +906,11 @@ Decided on 2026-12-26 (D16), as [Private repos](#private-repos) describes. Numbe
 
 **Tasks**
 - [ ] README: the problem, a one-command example, the host requirements with F1's numbers ([Size and host](#size-and-host)), the threat-to-control table, what is not covered.
+- [ ] A demo of 30 to 60 seconds in the README, recorded with the first release: `create`, a task given from the Claude app, the pull request it opens, `destroy`. Read frame by frame against [the checklist](publishing-checklist.md) before it is published.
 - [ ] `CONTRIBUTING.md`: how to write a runtime, agent, identity or secret-store adapter, from the contracts of [Adapters](#adapters); one good first issue per missing adapter.
 - [ ] `THREAT_MODEL.md` updated with what M1 to M7 and M9 measured.
 
-**Done when**: on a clean account, `create`, `attach` and `destroy` run from the README alone, with the log attached to the issue once its identifiers are replaced by placeholders; a good first issue exists for each missing adapter; `THREAT_MODEL.md` records each measure of M1 to M7 and M9 next to the item it covers.
+**Done when**: on a clean account, `create`, `attach` and `destroy` run from the README alone, with its page in [docs/evidence](evidence/README.md); a good first issue exists for each missing adapter; `THREAT_MODEL.md` records each measure of M1 to M7 and M9 next to the item it covers.
 
 **Effort**: 0.5 d
 
