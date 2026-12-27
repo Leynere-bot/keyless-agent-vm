@@ -319,13 +319,13 @@ func newLab(t *testing.T) *lab {
 	write(t, s.ValuesList, "x")
 	l.Manager = &Manager{
 		Settings: s, Dir: filepath.Join(root, "state"), Runtime: l.fake, Proxy: door{l.fake}, Transcripts: []string{".claude/projects", "none"}, Warn: func(w string) { l.warned = append(l.warned, w) },
-		Undo: map[string]func(context.Context, string) error{"token": func(_ context.Context, id string) error {
+		Undo: map[string]func(context.Context, string, bool) error{"token": func(_ context.Context, id string, _ bool) error {
 			if err := l.call("revoke"); err != nil {
 				return err
 			}
 			delete(l.tokens, id)
 			return nil
-		}, ProxyKind: func(_ context.Context, id string) error {
+		}, ProxyKind: func(_ context.Context, id string, _ bool) error {
 			if err := l.call("proxy delete"); err != nil {
 				return err
 			}
@@ -334,7 +334,7 @@ func newLab(t *testing.T) *lab {
 			}
 			delete(l.proxies, id)
 			return nil
-		}, ClaudeKind: func(_ context.Context, id string) error {
+		}, ClaudeKind: func(_ context.Context, id string, _ bool) error {
 			if l.vms[id] == runtime.Running && l.hanging != "stop" {
 				t.Error("logged out while the VM runs")
 			}
@@ -1290,7 +1290,9 @@ func TestIdentities(t *testing.T) {
 		}
 		return l.call("identities")
 	}
-	l.Undo[GitHubKind] = func(_ context.Context, id string) error {
+	forced := false
+	l.Undo[GitHubKind] = func(_ context.Context, id string, force bool) error {
+		forced = force
 		if _, ok := l.proxies[id]; !ok {
 			t.Error("revoked after the proxy's secrets are gone")
 		}
@@ -1319,10 +1321,10 @@ func TestIdentities(t *testing.T) {
 	}
 	l.fail, l.calls = "revocation", nil
 	logout, revocation := func() int { return slices.Index(l.calls, "logout") }, func() int { return slices.Index(l.calls, "revocation") }
-	if err := l.Destroy(ctx, "dev", false); err == nil || len(l.vms) != 1 || slices.Contains(l.calls, "identities") || logout() < 0 || logout() > revocation() || !slices.Contains(l.calls, "forget") {
+	if err := l.Destroy(ctx, "dev", false); err == nil || len(l.vms) != 1 || slices.Contains(l.calls, "identities") || logout() < 0 || logout() > revocation() || !slices.Contains(l.calls, "forget") || forced {
 		t.Errorf("a token that still works: %v, %v, %q", err, l.vms, l.calls)
 	}
-	if err := l.Destroy(ctx, "dev", true); err != nil || len(l.vms)+len(l.proxies) != 0 || !strings.Contains(strings.Join(l.warned, " "), "github.com/settings/tokens") {
+	if err := l.Destroy(ctx, "dev", true); err != nil || len(l.vms)+len(l.proxies) != 0 || !strings.Contains(strings.Join(l.warned, " "), "github.com/settings/tokens") || !forced {
 		t.Errorf("%v, %v, %q", err, l.vms, l.warned)
 	}
 	l.fail, l.calls = "", nil // at create too, it is written down before it is asked for

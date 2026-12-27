@@ -386,7 +386,7 @@ func TestClosedFile(t *testing.T) {
 	if err := os.Mkdir(l.file, 0o700); err != nil { // stands for one whose access rules refuse this account
 		t.Fatal(err)
 	}
-	if err := l.Revoke(t.Context(), vm); err == nil || !strings.Contains(err.Error(), l.file) {
+	if err := l.Revoke(t.Context(), vm, false); err == nil || !strings.Contains(err.Error(), l.file) {
 		t.Errorf("destroy goes on: %v", err)
 	}
 	l.Say = func(text string) {
@@ -402,9 +402,25 @@ func TestClosedFile(t *testing.T) {
 	}
 }
 
+// On Windows, a file cannot be deleted while another program, such as an antivirus, reads it: it only takes a moment.
+func TestFileInUse(t *testing.T) {
+	l := newHub(t)
+	l.give(t, token("a"))
+	f, err := os.Open(l.file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	time.AfterFunc(50*time.Millisecond, func() { _ = f.Close() })
+	if err := l.hub(t); err != nil {
+		t.Fatal(err)
+	}
+	l.holds(t, token("a"))
+	l.gone(t)
+}
+
 func TestRevoke(t *testing.T) {
 	l := newHub(t)
-	if err := l.Revoke(t.Context(), vm); err != nil || len(l.said) != 0 {
+	if err := l.Revoke(t.Context(), vm, false); err != nil || len(l.said) != 0 {
 		t.Errorf("with none: %v", err)
 	}
 	l.i = &github.Identity{Tokens: []string{token("a"), token("w"), token("x")}, InUse: token("a")}
@@ -421,7 +437,7 @@ func TestRevoke(t *testing.T) {
 			delete(l.takes, []string{token("w"), token("b"), token("a")}[len(l.said)-1])
 		})
 	}
-	if err := l.Revoke(t.Context(), vm); err != nil || len(l.said) != 3 {
+	if err := l.Revoke(t.Context(), vm, false); err != nil || len(l.said) != 3 {
 		t.Fatalf("%v, %q", err, l.said)
 	}
 	for i, want := range []string{"3 left", "2 left", "1 left"} {
@@ -434,7 +450,7 @@ func TestRevoke(t *testing.T) {
 
 	l = newHub(t)
 	l.give(t, "token: "+token("a"))
-	if err := l.Revoke(t.Context(), vm); err == nil || !strings.Contains(err.Error(), l.file) || strings.Contains(err.Error(), token("a")) {
+	if err := l.Revoke(t.Context(), vm, false); err == nil || !strings.Contains(err.Error(), l.file) || strings.Contains(err.Error(), token("a")) {
 		t.Errorf("a token among other words: %v", err)
 	}
 	if _, err := os.Lstat(l.file); err != nil {
@@ -444,18 +460,36 @@ func TestRevoke(t *testing.T) {
 	l = newHub(t)
 	l.i = &github.Identity{Tokens: []string{token("a")}}
 	l.down = true
-	if err := l.Revoke(t.Context(), vm); err == nil {
+	if err := l.Revoke(t.Context(), vm, false); err == nil {
 		t.Error("revoked with no network")
 	}
 	l.down = false
+
 	defer func(before time.Duration) { revoking = before }(revoking)
 	revoking = 20 * time.Millisecond
-	if err := l.Revoke(t.Context(), vm); err == nil {
+
+	// Forced: one look at each, also when GitHub gives no answer for the first one, and nobody is waited for.
+	for _, fails := range []int64{0, 1} {
+		l.i.Tokens = []string{token("a"), token("w"), token("x")} // it refuses the last one
+		l.said = nil
+		l.fails.Store(fails)
+		if err := l.Revoke(t.Context(), vm, true); err == nil || !strings.Contains(err.Error(), "2 left") || len(l.said) != 0 {
+			t.Errorf("forced, %d failed: %v, %q", fails, err, l.said)
+		}
+		l.holds(t, token("a"), token("w"))
+	}
+	l.i.Tokens = []string{token("x")}
+	if err := l.Revoke(t.Context(), vm, true); err != nil {
+		t.Errorf("forced, with none that works: %v", err)
+	}
+	l.i.Tokens = []string{token("a")}
+
+	if err := l.Revoke(t.Context(), vm, false); err == nil {
 		t.Error("a token that its owner never revokes")
 	}
 	l.holds(t, token("a"))
 	l.lost, l.said = true, nil
-	if err := l.Revoke(t.Context(), vm); err == nil || !strings.Contains(err.Error(), "dev-0a1b2c3d") || !strings.Contains(err.Error(), l.file) {
+	if err := l.Revoke(t.Context(), vm, false); err == nil || !strings.Contains(err.Error(), "dev-0a1b2c3d") || !strings.Contains(err.Error(), l.file) {
 		t.Errorf("its vault is gone: %v, %q", err, l.said)
 	}
 }
