@@ -133,7 +133,7 @@ func TestApplyThenUndo(t *testing.T) {
 	if after := settings(t); !strings.Contains(after, "ntlm: 2") {
 		t.Errorf("undo changed a value that is not its own:\n%s", after)
 	}
-	powershell(t, "-Command", `Remove-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Control\Lsa\MSV1_0' RestrictSendingNTLMTraffic`)
+	removeNTLM(t)
 	if after := settings(t); after != before {
 		t.Errorf("before:\n%s\nafter apply and undo, but for NTLM:\n%s", before, after)
 	}
@@ -151,7 +151,7 @@ func TestApplyThenUndo(t *testing.T) {
 	}
 
 	// From nothing to nothing, with the rule changed in between.
-	powershell(t, "-Command", `Remove-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Control\Lsa\MSV1_0' RestrictSendingNTLMTraffic`)
+	removeNTLM(t)
 	before = settings(t)
 	protections(t, "apply")
 	powershell(t, "-Command", "Disable-NetFirewallRule -Name keyless-agent-vm-no-smb-to-internet")
@@ -169,6 +169,11 @@ func setNTLM(t *testing.T, value string) {
 	if out, code := powershell(t, "-Command", `Set-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Control\Lsa\MSV1_0' RestrictSendingNTLMTraffic `+value); code != 0 {
 		t.Fatal(out)
 	}
+}
+
+func removeNTLM(t *testing.T) {
+	t.Helper()
+	powershell(t, "-Command", `Remove-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Control\Lsa\MSV1_0' RestrictSendingNTLMTraffic`)
 }
 
 // refused says if the firewall of this machine refused the connection, which is not the same as nobody answering.
