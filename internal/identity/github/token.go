@@ -134,6 +134,11 @@ type repo struct {
 
 func (r *repo) public() bool { return r.Private != nil && !*r.Private }
 
+// is says whether this is a public repo that still has this name.
+func (r *repo) is(name string) bool {
+	return r.public() && r.ID != "" && strings.EqualFold(r.Name, name)
+}
+
 // Check reads what a token opens, and refuses one that opens more than a sandbox needs. It gives what the proxy's rules need:
 // the bot, the upstreams, and the bot's forks of them.
 func Check(ctx context.Context, client *http.Client, token string, repos, upstreams []string) (*Identity, error) {
@@ -241,7 +246,7 @@ func (a *account) repo(ctx context.Context, name string) (*Repo, error) {
 		return nil, fmt.Errorf("identities.github: %s has another name now", name)
 	case err != nil:
 		return nil, err
-	case !r.public() || r.ID == "" || !strings.EqualFold(r.Name, name):
+	case !r.is(name):
 		return nil, fmt.Errorf("identities.github: GitHub does not give %s as a public repo", name)
 	}
 	return &Repo{r.Name, r.ID}, nil
@@ -253,7 +258,7 @@ func (a *account) forkOf(ctx context.Context, bot, upstream string, own []string
 		if _, err := a.read(ctx, "/repos/"+name, &r); err != nil {
 			return nil, err
 		}
-		if r.Parent != nil && strings.EqualFold(r.Parent.Name, upstream) && r.public() && strings.EqualFold(r.Name, name) && r.ID != "" {
+		if r.Parent != nil && strings.EqualFold(r.Parent.Name, upstream) && r.is(name) {
 			return &Repo{r.Name, r.ID}, nil
 		}
 	}
