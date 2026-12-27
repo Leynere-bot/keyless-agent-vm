@@ -16,6 +16,7 @@ Pages:
 - [2026-12-27, the ways around the proxy](2026-12-27-ways-around-the-proxy.md): the check at each start, on a sandbox closed, then opened on purpose
 - [2026-12-27, second full run](2026-12-27-second-full-run.md): the same check made by `create` and `start`, a merge through GraphQL, and secrets searched after the work
 - [2026-12-27, purge](2026-12-27-purge-run.md): `rebuild --purge` on the real GitHub, and a deploy key added to the fork by hand
+- [2026-12-27, lookups](2026-12-27-lookups-run.md): the names that my machine looks up on its network, listened to from a sandbox
 
 The runs made before this folder are told in their pull requests (#16, #21). The trials F1 to F3 stay in their ADRs.
 
