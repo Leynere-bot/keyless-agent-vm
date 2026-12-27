@@ -49,23 +49,23 @@ An AI coding agent is root in a VM. It reads web pages, issues and repos, so **I
 | # | Threat | Control | State |
 |---|---|---|---|
 | C1 | My files and keys read from the VM | A separate VM, no mount of a folder of mine, no key or login copied in | Seen in F1; checked at each start: M6 |
-| C2 | My machine, my local network or another sandbox reached, directly or through the proxy | The runtime's rules leave the VM one port, its own of the proxy, in open mode too. The proxy refuses my side's addresses, named or resolved, my public IPv4 and IPv6 prefixes included. LLMNR, NetBIOS, mDNS and WPAD off on my machine | Runtime's rules seen in F1; proxy: M3 |
+| C2 | My machine, my local network or another sandbox reached, directly or through the proxy | The runtime's rules leave the VM one port, its own of the proxy, in open mode too. The proxy refuses my side's addresses, named or resolved, my public IPv4 and IPv6 prefixes included. LLMNR, NetBIOS, mDNS and WPAD off on my machine | Runtime's rules seen in F1. [Shown on 2026-12-27](docs/evidence/2026-12-27-first-full-run.md) for the host's loopback and one private address refused by the proxy; the rest: M3 |
 | C3 | Something of my machine shared by the runtime: SSH agent, skills store | Turned off, and read again from outside the VM at each `create` and `start`, and before each terminal or `cp`; the runtime's version pinned | Seen in F1; self-test: M6 |
 | C4 | My machine written, or agent code run on it, through `cp` | The CLI reads a stream itself and writes only what passes: no link, no path outside, no `.git` entry or bare repository, no file Windows acts on when its folder opens; names normalized first | M2 |
 | C5 | Agent-written code reaching my keys, my password manager or the bot account | The CLI runs under its own account, in its own session, from attested binaries that account cannot replace. The repo's hooks, tasks and tools never run under mine. The bot never signs in there. What lands in the quarantine is read with my own script | Account in place; M2, F5, M7 |
-| C6 | The collected transcripts read by someone else | Encrypted with `age` to my public key when collected | M2 |
+| C6 | The collected transcripts read by someone else | Encrypted with `age` to my public key when collected | [Shown on 2026-12-27](docs/evidence/2026-12-27-first-full-run.md) |
 | C7 | An agent widening its own rights | The config, the agents' setup and the identity-making credentials stay outside the VM and out of any repo the bot reaches | M2, I1 |
 
 ### The identities
 
 | # | Threat | Control | State |
 |---|---|---|---|
-| C8 | An identity copied out and used elsewhere, or after `destroy` | None enters the VM: the proxy adds it. Neither does the code of Claude's sign-in, whose link is made outside. Revoked at `destroy` | Claude login, remote control's secrets and the logout seen in F2; M3, M4 |
+| C8 | An identity copied out and used elsewhere, or after `destroy` | None enters the VM: the proxy adds it. Neither does the code of Claude's sign-in, whose link is made outside. Revoked at `destroy` | Claude login, remote control's secrets and the logout seen in F2. [Shown on 2026-12-27](docs/evidence/2026-12-27-first-full-run.md) for the Claude login and the GitHub token: none found in the VM before its work, and both revoked at `destroy`. Not searched again after the work |
 | C9 | The proxy sending a credential to another host, or serving another sandbox | The destination is fixed when the connection opens; the TLS name, each request's host and the server's certificate must match; one port and one password per sandbox | One port each seen in F1; M3 |
 | C10 | An attacker's account reached with a login they hand to the agent | Every login sent from inside is removed on the identities' hosts and the agents' providers. The sign-in to Claude passes with the code that I just gave, and no other. On hosts of `network.write`, only `git`'s fetch passes. Elsewhere, reads only | M3, M4 |
 | C11 | My accounts, or an organization's data, used through the Claude login | The proxy adds it only to Claude Code's own calls and remote control's, and refuses connectors, cloud sessions and my other sessions. No repo or data of that organization enters a sandbox | Seen in F2; M4 |
 | C12 | An agent taken over in one sandbox instructing another, or a session of mine | Every sandbox and my own sessions refuse messages from other sessions; the tools are denied, and the proxy refuses the calls | The proxy's refusal seen in F2, the one on the receiving side not shown; M4, M6 |
-| C13 | A credential left behind by a `destroy` that failed | A manifest written before each resource is made; `destroy` runs again from it, and ends only once the GitHub token is refused: its owner alone can revoke it. `--force` goes on without, and says which one may still work | M2, M4 |
+| C13 | A credential left behind by a `destroy` that failed | A manifest written before each resource is made; `destroy` runs again from it, and ends only once the GitHub token is refused: its owner alone can revoke it. `--force` goes on without, and says which one may still work | [Shown on 2026-12-27](docs/evidence/2026-12-27-first-full-run.md) for the wait on the GitHub token; the rest: M2, M4 |
 | C14 | A sandbox, or the CLI's account, in doubt | `rebuild` with new identities; for the account, a recovery of its own: account made again, credentials rotated, the bot's tokens revoked | M2; recovery: [Isolation](docs/plan.md#isolation) |
 
 ### GitHub
@@ -73,15 +73,15 @@ An AI coding agent is root in a VM. It reads web pages, issues and repos, so **I
 | # | Threat | Control | State |
 |---|---|---|---|
 | C15 | A push to `main`, or a change to the rules or settings | The bot has no role on the repos it works on in the MVP (D15): `create` and each `start` refuse a token that shows one | In place here; GitHub's refusal seen in F3, for `main` and the settings |
-| C16 | Another branch pushed to, moved or deleted | Pushes only under `bot/<name>-<id>/`, read by the proxy in what `git` sends | M4 |
+| C16 | Another branch pushed to, moved or deleted | Pushes only under `bot/<name>-<id>/`, read by the proxy in what `git` sends | [Shown on 2026-12-27](docs/evidence/2026-12-27-first-full-run.md) for the upstream and the fork's `main`; the rest: M4 |
 | C17 | My comments or descriptions edited, so that an agent obeys text I did not write | No role, so GitHub refuses it. Agents follow only what I wrote and nobody else edited | In place here ([AGENTS.md](AGENTS.md)); GitHub's refusal seen in F3 |
-| C18 | The bot approving or merging, or pushing after my approval | No role; my review required, dismissed by a push; merges and approvals refused by the proxy; my merge pinned to the commit I read | Rules in place; M4, M7 |
+| C18 | The bot approving or merging, or pushing after my approval | No role; my review required, dismissed by a push; merges and approvals refused by the proxy; my merge pinned to the commit I read | Rules in place. [Shown on 2026-12-27](docs/evidence/2026-12-27-first-full-run.md) for an approval and a merge through the REST API; the rest: M4, M7 |
 | C19 | A tag or a release made or changed, a binary swapped | Tags mine only, releases immutable, the release job behind my approval, binaries attested and checked before they are installed | Tags and immutability in place; F5 |
 | C20 | A dependency, a build tool or a check changed so that the attested binary does harm, or a leak passes | A pull request that touches them fails until I add a label on its last commit. The release job pins its own Go and never runs the repo's tasks or tools. `govulncheck`, few dependencies | Label check with F4; F5 |
 | C21 | A rule of the proxy or of `cp` quietly weakened | Each refusal is a test that runs on every pull request, the code that reads hostile input is fuzzed, and I review | With each entry |
 | C22 | A required check faked | Checks pinned to GitHub Actions as their source; commit statuses refused by the proxy | Once F4's checks are required; M4 |
 | C23 | A repo's secrets read by a pushed workflow | No `workflow` scope; secrets only in environments that need my approval | No secret here; the refused push seen in F3 |
-| C24 | The bot's account used beyond its work: repos, forks, gists, invitations, settings of its fork, comments elsewhere | Only the writes on the proxy's list pass; in GraphQL, `createPullRequest` alone, on an upstream | M4, M5 |
+| C24 | The bot's account used beyond its work: repos, forks, gists, invitations, settings of its fork, comments elsewhere | Only the writes on the proxy's list pass; in GraphQL, `createPullRequest` alone, on an upstream | [Shown on 2026-12-27](docs/evidence/2026-12-27-first-full-run.md) for a setting of its fork; the rest: M4, M5 |
 | C25 | On a repo in fork mode, the bot starting a workflow | Its pull requests' workflows wait for my approval; no workflow here is started by a comment or a review | In place here |
 | C26 | An injection kept in a branch, coming back in another sandbox | Each sandbox pushes only to its own branches, `rebuild --purge` deletes them, and agents never continue another's | M4 |
 
@@ -98,7 +98,7 @@ An AI coding agent is root in a VM. It reads web pages, issues and repos, so **I
 | # | Threat | Control | State |
 |---|---|---|---|
 | C30 | My infrastructure's identifiers published by mistake | Every write and every URL checked against the forbidden values, a value exempt only toward the service it identifies, GitHub never. In my clones, my own hook; here, a check on IP addresses | Hook and address check in place; M3, M5 |
-| C31 | The forbidden-values list rebuilt by testing guesses | The first hit stops the sandbox's traffic until I look; the agent never learns which value | M3 |
+| C31 | The forbidden-values list rebuilt by testing guesses | The first hit stops the sandbox's traffic until I look; the agent never learns which value | [Shown on 2026-12-27](docs/evidence/2026-12-27-first-full-run.md) for the stop and `resume` |
 | C32 | A read turned into a two-way channel: WebSocket, HTTP/2 upgrade, a body | Refused off the write list; the proxy rebuilds each request | M3 |
 | C33 | An injection kept across `rebuild` through the agents' setup | Its folders are outside the sandbox; what comes back enters them only as a diff I have read | M6 |
 
