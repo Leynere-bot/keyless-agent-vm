@@ -18,13 +18,14 @@ const (
 	Stopped State = "stopped"
 )
 
-// ErrUntried says that Escape found no way out, and that my machine does not reach the internet itself, so that this part of its
-// answer proves nothing.
+// ErrUntried says that my machine does not reach the internet itself, so that a VM that does not either proves nothing. Escape
+// gives it when it found no way out.
 var ErrUntried = errors.New("whether the VM reaches the internet without its proxy cannot be tried")
 
 // Runtime is what the core asks of a runtime. A VM is named by the core.
 type Runtime interface {
-	// Check refuses a version that is not the pinned one, and a config that this runtime cannot honor.
+	// Check refuses a version that is not the pinned one, and a config that this runtime cannot honor. It fails with ErrUntried
+	// when Escape would, before anything is made or deleted.
 	Check(ctx context.Context, c *config.Sandbox) error
 	// Create makes a VM and starts it, with nothing of my machine inside and no way out but its port of the proxy.
 	Create(ctx context.Context, vm string, c *config.Sandbox) error

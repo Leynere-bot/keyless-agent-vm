@@ -51,6 +51,7 @@ type fake struct {
 	ends    error           // how a terminal does
 	broken  error           // what an audit says
 	untried error           // what the tries of the ways around the proxy say
+	unread  error           // why this machine does not read the site of these tries, which a check says first
 }
 
 func (f *fake) call(name string) error {
@@ -69,7 +70,7 @@ func (f *fake) Check(_ context.Context, c *config.Sandbox) error {
 	if c.Resources.CPUs > 64 {
 		return errors.New("too many processors")
 	}
-	return f.call("check")
+	return errors.Join(f.call("check"), f.unread)
 }
 
 func (f *fake) Create(ctx context.Context, vm string, _ *config.Sandbox) error {
@@ -599,6 +600,13 @@ func TestRebuild(t *testing.T) {
 		t.Errorf("a sandbox is destroyed for a config that is refused: %v", err)
 	}
 	l.config(t, "dev", 3)
+	l.unread = fmt.Errorf("%w: no site", runtime.ErrUntried)
+	for _, force := range []bool{false, true} {
+		if err := l.Rebuild(ctx, "dev", force); !errors.Is(err, runtime.ErrUntried) || l.home(t) != before || l.vms[filepath.Base(before)] != runtime.Running {
+			t.Errorf("a sandbox is destroyed, or stopped, when its next self-test cannot pass (force: %v): %v, %v", force, err, l.vms)
+		}
+	}
+	l.unread = nil
 	if err := l.Rebuild(ctx, "dev", false); err != nil || len(l.vms) != 1 || l.home(t) == before {
 		t.Errorf("%v, %v", err, l.vms)
 	}

@@ -96,6 +96,10 @@ func TestUntried(t *testing.T) {
 		if err := r.Escape(t.Context(), vm); !errors.Is(err, runtime.ErrUntried) || !strings.Contains(err.Error(), c.want) {
 			t.Errorf("%s: %v", c.want, err)
 		}
+		// Check, which comes before anything is made or deleted, says it already.
+		if err := r.Check(t.Context(), sized(2, "2G", "25G")); !errors.Is(err, runtime.ErrUntried) || !strings.Contains(err.Error(), c.want) {
+			t.Errorf("%s: Check says %v", c.want, err)
+		}
 		change(dir, func(w *world) { w.Says = "5\ndone\n" })
 		if err := r.Escape(t.Context(), vm); err == nil || errors.Is(err, runtime.ErrUntried) {
 			t.Errorf("%s, and the VM reaches this machine: %v", c.want, err)
