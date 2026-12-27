@@ -293,6 +293,8 @@ func TestGraphQL(t *testing.T) {
 		"after a comment, control":      graphQL("# a query\u0085"+merge, nil),
 		"after a comment, NUL":          graphQL("# a query\x00"+merge, nil),
 		"named query":                   graphQL("mutation query { mergePullRequest(input: {}) { x } }", nil),
+		"updatePullRequest":             graphQL("mutation { updatePullRequest(input: {}) { x } }", nil),
+		"createRepository":              graphQL("mutation { createRepository(input: {}) { x } }", nil),
 		"in a fragment":                 graphQL("mutation { ...F } fragment F on Mutation { mergePullRequest(input: {}) { x } }", nil),
 		"in a fragment in line":         graphQL("mutation { ... on Mutation { mergePullRequest(input: {}) { x } } }", nil),
 		"after a query, control":        graphQL("{ viewer { login } } # x\u0085"+merge, nil),

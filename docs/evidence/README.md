@@ -17,6 +17,7 @@ Pages:
 - [2026-12-27, second full run](2026-12-27-second-full-run.md): the same check made by `create` and `start`, a merge through GraphQL, and secrets searched after the work
 - [2026-12-27, purge](2026-12-27-purge-run.md): `rebuild --purge` on the real GitHub, and a deploy key added to the fork by hand
 - [2026-12-27, lookups](2026-12-27-lookups-run.md): the names that my machine looks up on its network, listened to from a sandbox
+- [2026-12-27, GraphQL and pushes](2026-12-27-graphql-run.md): what passes through GitHub's GraphQL, a forbidden value in a push, and a push of 100 MB
 
 The runs made before this folder are told in their pull requests (#16, #21). The trials F1 to F3 stay in their ADRs.
 
