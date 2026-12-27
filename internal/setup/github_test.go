@@ -19,6 +19,8 @@ import (
 	"github.com/Leynere/keyless-agent-vm/internal/vault"
 )
 
+const vm = "kav-dev-0a1b2c3d"
+
 // site is GitHub: each token it takes, with its scopes.
 type site struct {
 	takes map[string]string
@@ -122,7 +124,7 @@ func (l *hubLab) hub(t *testing.T) error {
 	t.Helper()
 	ctx, end := context.WithTimeout(t.Context(), 3*time.Second)
 	defer end()
-	err := l.GitHub(ctx, "kav-dev-0a1b2c3d", l.c)
+	err := l.GitHub(ctx, vm, l.c)
 	for _, text := range l.said {
 		for _, one := range []string{token("a"), token("b"), token("w"), token("x")} {
 			if strings.Contains(text, one) || err != nil && strings.Contains(err.Error(), one) {
@@ -259,7 +261,7 @@ func TestGitHub(t *testing.T) {
 		}
 		end()
 	}
-	if err := l.GitHub(ctx, "kav-dev-0a1b2c3d", l.c); !errors.Is(err, context.Canceled) || l.i.InUse != "" {
+	if err := l.GitHub(ctx, vm, l.c); !errors.Is(err, context.Canceled) || l.i.InUse != "" {
 		t.Errorf("%v, in use: %v", err, l.i.InUse != "")
 	}
 	l.i.InUse = token("a")
@@ -288,7 +290,6 @@ func TestOddFile(t *testing.T) {
 
 // Before a proxy that starts with no config, only a token that GitHub refuses is forgotten.
 func TestForget(t *testing.T) {
-	const vm = "kav-dev-0a1b2c3d"
 	l := newHub(t)
 	if err := l.GitHub(t.Context(), vm, nil); err != nil || l.i != nil {
 		t.Errorf("with none: %v", err)
@@ -368,7 +369,7 @@ func TestGitHubFails(t *testing.T) {
 	l = newHub(t)
 	ctx, end := context.WithCancel(t.Context())
 	l.Say = func(string) { end() }
-	if err := l.GitHub(ctx, "kav-dev-0a1b2c3d", l.c); !errors.Is(err, context.Canceled) {
+	if err := l.GitHub(ctx, vm, l.c); !errors.Is(err, context.Canceled) {
 		t.Errorf("interrupted: %v", err)
 	}
 	l = newHub(t)
@@ -385,7 +386,7 @@ func TestClosedFile(t *testing.T) {
 	if err := os.Mkdir(l.file, 0o700); err != nil { // stands for one whose access rules refuse this account
 		t.Fatal(err)
 	}
-	if err := l.Revoke(t.Context(), "kav-dev-0a1b2c3d"); err == nil || !strings.Contains(err.Error(), l.file) {
+	if err := l.Revoke(t.Context(), vm); err == nil || !strings.Contains(err.Error(), l.file) {
 		t.Errorf("destroy goes on: %v", err)
 	}
 	l.Say = func(text string) {
@@ -402,7 +403,6 @@ func TestClosedFile(t *testing.T) {
 }
 
 func TestRevoke(t *testing.T) {
-	const vm = "kav-dev-0a1b2c3d"
 	l := newHub(t)
 	if err := l.Revoke(t.Context(), vm); err != nil || len(l.said) != 0 {
 		t.Errorf("with none: %v", err)
@@ -465,24 +465,24 @@ func TestPrepareGitHub(t *testing.T) {
 	f := &fake{}
 	l.VMs = f
 	l.c.Agents.ClaudeCode = &config.ClaudeCode{}
-	if err := l.Prepare(t.Context(), "kav-dev-0a1b2c3d", l.c); err == nil || len(f.calls) != 0 {
+	if err := l.Prepare(t.Context(), vm, l.c); err == nil || len(f.calls) != 0 {
 		t.Errorf("with no token: %v", err)
 	}
 	l.i = &github.Identity{Tokens: []string{token("a")}, InUse: token("a"), Bot: "the-bot", ID: 123, Upstreams: []github.Repo{{Name: "owner/project"}}, Forks: []github.Repo{{Name: "the-bot/project"}}}
-	if err := l.Prepare(t.Context(), "kav-dev-0a1b2c3d", l.c); err != nil || len(f.calls) != 3 || !strings.HasSuffix(f.calls[1], " the-bot 123+the-bot@users.noreply.github.com") {
+	if err := l.Prepare(t.Context(), vm, l.c); err != nil || len(f.calls) != 3 || !strings.HasSuffix(f.calls[1], " the-bot 123+the-bot@users.noreply.github.com") {
 		t.Errorf("%v, %d calls", err, len(f.calls))
 	}
 	if strings.Contains(strings.Join(f.calls, " "), token("a")) {
 		t.Error("the VM gets the token")
 	}
-	text := string(instructions(l.c, []byte("my rules"), "kav-dev-0a1b2c3d", l.i))
+	text := string(instructions(l.c, []byte("my rules"), vm, l.i))
 	for _, want := range []string{"`the-bot`", "`owner/project`: work from its `main`, push to its fork `the-bot/project`", "git push fork HEAD:refs/heads/bot/dev-0a1b2c3d/<topic>", "sync it.\n\nmy rules"} {
 		if !strings.Contains(text, want) {
 			t.Errorf("no %q in %s", want, text)
 		}
 	}
 	f.fail = "cli/cli"
-	if err := l.Prepare(t.Context(), "kav-dev-0a1b2c3d", l.c); err == nil {
+	if err := l.Prepare(t.Context(), vm, l.c); err == nil {
 		t.Error("goes on without gh")
 	}
 }
