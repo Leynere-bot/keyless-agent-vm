@@ -109,6 +109,39 @@ func TestPrivate(t *testing.T) {
 	}
 }
 
+// A start that was interrupted can leave the identity of one kind of repos with the config of the other: its token opens nothing.
+func TestAnotherKind(t *testing.T) {
+	public := Want{Repos: closed.Repos, Upstreams: closed.Upstreams}
+	for name, c := range map[string]struct {
+		held bool // private repos
+		want Want
+		open bool // the token is added
+	}{
+		"private repos, and a public config":  {true, public, false},
+		"public repos, and a private config":  {false, closed, false},
+		"private repos, and a private config": {true, closed, true},
+		"public repos, and a public config":   {false, public, true},
+	} {
+		a := (&Identity{Tokens: []string{works}, InUse: works, Bot: "The-Bot", Upstreams: []Repo{{"org/project", "R_up"}}, Forks: []Repo{{"The-Bot/project", "R_fork"}}, Private: c.held}).Access("bot/dev-a1/", c.want)
+		if a.Private != c.want.Private || (a.Again != nil) != (c.open && c.held) {
+			t.Errorf("%s: private %v, looked at again %v", name, a.Private, a.Again != nil)
+		}
+		a.Again = nil // it would ask GitHub
+		rules, err := a.Rules()
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, to := range []string{api + "/repos/org/project/contents/x", "https://github.com/org/project/info/refs?service=git-upload-pack"} {
+			if r, _, err := ask(t, rules, "GET", to, ""); err != nil || (r.Header.Get("Authorization") != "") != c.open {
+				t.Errorf("%s: %s: %v, %d logins", name, to, err, len(r.Header["Authorization"]))
+			}
+		}
+		if _, _, err := ask(t, rules, "GET", "https://github.com/The-Bot/project/info/refs?service=git-receive-pack", ""); (err == nil) != c.open {
+			t.Errorf("%s: a push: %v", name, err)
+		}
+	}
+}
+
 func TestKeeps(t *testing.T) {
 	before := &Identity{Private: true, Upstreams: []Repo{{"Org/project", "R_up"}}}
 	for name, want := range map[string]Want{

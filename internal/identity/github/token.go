@@ -394,9 +394,11 @@ func (a *account) forkOf(ctx context.Context, bot, upstream string, own []string
 }
 
 // Access is what the proxy obeys for this identity, in a sandbox whose branches start with this. With no token in use, GitHub
-// is read as anybody can, and nothing is written: destroy still looks at what was pushed.
+// is read as anybody can, and nothing is written: destroy still looks at what was pushed. So it is when the token was checked for
+// private repos and the config is for public ones, or the other way round, as a start that was interrupted leaves them: its rules
+// would be those of the other kind.
 func (i *Identity) Access(branches string, want Want) *Access {
-	if i.Token() == "" {
+	if i.Token() == "" || i.Private != want.Private {
 		return Planned(want)
 	}
 	a := &Access{Bot: i.Bot, Token: i.Token, Branches: branches, Repos: want.Repos, Upstreams: i.Upstreams, Forks: i.Forks, Private: want.Private, Client: &http.Client{}}
