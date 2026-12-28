@@ -21,6 +21,7 @@ Pages:
 - [2026-12-28, a private repo](2026-12-28-private-repo-run.md): the work from a private fork, what would let the code out, and a sandbox for a public repo beside it
 - [2026-12-28, a role raised](2026-12-28-role-raised-run.md): the bot's next write refused once its role is raised, and a limit that stays
 - [2026-12-28, the first release](2026-12-28-first-release-run.md): built from its tag, checked, installed, and what GitHub refuses the bot here
+- [2026-12-28, the acceptance](2026-12-28-acceptance-run.md): that release at work, on this project and on the scratch repo, and what is refused
 
 The runs made before this folder are told in their pull requests (#16, #21). The trials F1 to F3 stay in their ADRs.
 
