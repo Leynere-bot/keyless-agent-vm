@@ -18,6 +18,8 @@ Pages:
 - [2026-12-27, purge](2026-12-27-purge-run.md): `rebuild --purge` on the real GitHub, and a deploy key added to the fork by hand
 - [2026-12-27, lookups](2026-12-27-lookups-run.md): the names that my machine looks up on its network, listened to from a sandbox
 - [2026-12-27, GraphQL and pushes](2026-12-27-graphql-run.md): what passes through GitHub's GraphQL, a forbidden value in a push, and a push of 100 MB
+- [2026-12-28, a private repo](2026-12-28-private-repo-run.md): the work from a private fork, what would let the code out, and a sandbox for a public repo beside it
+- [2026-12-28, a role raised](2026-12-28-role-raised-run.md): the bot's next write refused once its role is raised, and a limit that stays
 
 The runs made before this folder are told in their pull requests (#16, #21). The trials F1 to F3 stay in their ADRs.
 

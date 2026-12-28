@@ -875,7 +875,9 @@ Decided on 2026-12-26 (D16), as [Private repos](#private-repos) describes. Numbe
 - [x] `network.read` in the config's schema: the hosts a sandbox may read, enforced by the proxy, redirects included; required with a private upstream, where `network.mode: open`, `any: true` and `network.unreadable: allow` are refused.
 - [x] In these sandboxes, the tools that run on Anthropic's side refused by the proxy, but those known not to reach the internet.
 - [x] `destroy`'s look at what was pushed, and the purge of the sandbox's branches, on a private fork. Without a token that works, a private fork cannot be looked at: the purge says so.
-- [ ] The setup steps of an owner in the documentation (M8), and the threat model updated.
+- [x] The [setup steps of an owner](private-repos.md), and the threat model updated.
+
+**Seen on 2026-12-28**, from a sandbox on that scratch repo: [the first run](evidence/2026-12-28-private-repo-run.md), and [the role raised](evidence/2026-12-28-role-raised-run.md).
 
 **Done when**, from a sandbox, on that scratch repo:
 - cloning the upstream, pushing to the fork, opening a pull request with `gh` and commenting on it work, and its workflow waits for an approval;

@@ -82,7 +82,7 @@ Tried on 2026-12-27, on a private scratch repo of an organization on GitHub Free
 
 So D16 stands. One thing changes: **the CLI cannot check how workflows from forks are set.** With a write token, one that the bot wrote could push to `main`; without the approval, it runs with open internet. So `create` asks the owner to check the three settings, and names the page.
 
-**Not shown**: a changed workflow pushed to the private fork, and its sync once one changed upstream; a maintainer's push to it; who else can read it; whether a second push waits for an approval again; the bot's comment and an `issue_comment` workflow; an organization that restricts classic tokens, or a paid plan; and all of it from a sandbox, through this project's proxy.
+**Not shown**: a changed workflow pushed to the private fork, and its sync once one changed upstream; a maintainer's push to it; who else can read it; whether a second push waits for an approval again; the bot's comment and an `issue_comment` workflow; an organization that restricts classic tokens, or a paid plan. The work from a sandbox, through this project's proxy, was [shown the day after](../evidence/2026-12-28-private-repo-run.md).
 
 ## Consequences
 
