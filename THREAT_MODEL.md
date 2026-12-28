@@ -72,7 +72,7 @@ An AI coding agent is root in a VM. It reads web pages, issues and repos, so **I
 
 | # | Threat | Control | State |
 |---|---|---|---|
-| C15 | A push to `main`, or a change to the rules or settings | The bot has no role on the repos it works on in the MVP (D15): `create` and each `start` refuse a token that shows one | In place here; GitHub's refusal seen in F3, for `main` and the settings |
+| C15 | A push to `main`, or a change to the rules or settings | The bot has no role on the public repos it works on in the MVP (D15), and only Read on a private one (D16): `create` and each `start` refuse a token that shows one | In place here; GitHub's refusal seen in F3, for `main` and the settings |
 | C16 | Another branch pushed to, moved or deleted | Pushes only under `bot/<name>-<id>/`, read by the proxy in what `git` sends | [Shown on 2026-12-27](docs/evidence/2026-12-27-first-full-run.md) for the upstream and the fork's `main`; the rest: M4 |
 | C17 | My comments or descriptions edited, so that an agent obeys text I did not write | No role, so GitHub refuses it. Agents follow only what I wrote and nobody else edited | In place here ([AGENTS.md](AGENTS.md)); GitHub's refusal seen in F3 |
 | C18 | The bot approving or merging, or pushing after my approval | No role; my review required, dismissed by a push; merges and approvals refused by the proxy; my merge pinned to the commit I read | Rules in place. [Shown on 2026-12-27](docs/evidence/2026-12-27-first-full-run.md) for an approval and a merge through the REST API, and [for a merge through GraphQL](docs/evidence/2026-12-27-second-full-run.md); the rest: M4, M7 |
@@ -82,7 +82,7 @@ An AI coding agent is root in a VM. It reads web pages, issues and repos, so **I
 | C22 | A required check faked | Checks pinned to GitHub Actions as their source; commit statuses refused by the proxy | Once F4's checks are required; M4 |
 | C23 | A repo's secrets read by a pushed workflow | No `workflow` scope; secrets only in environments that need my approval | No secret here; the refused push seen in F3 |
 | C24 | The bot's account used beyond its work: repos, forks, gists, invitations, settings of its fork, comments elsewhere | Only the writes on the proxy's list pass; in GraphQL, `createPullRequest` alone, on an upstream. `destroy` says what would outlast the token on its forks | [Shown on 2026-12-27](docs/evidence/2026-12-27-first-full-run.md) for a setting of its fork, and [for another mutation of GraphQL](docs/evidence/2026-12-27-second-full-run.md), and [for what `destroy` says](docs/evidence/2026-12-27-purge-run.md) of a deploy key, and [for four mutations of GraphQL and four ways to hide one](docs/evidence/2026-12-27-graphql-run.md); the rest: M4 |
-| C25 | On a repo in fork mode, the bot starting a workflow | Its pull requests' workflows wait for my approval; no workflow here is started by a comment or a review | In place here |
+| C25 | On a repo in fork mode, the bot starting a workflow | Its pull requests' workflows wait for my approval; no workflow here is started by a comment or a review | In place here. On a private repo, [shown on 2026-12-28](docs/evidence/2026-12-28-private-repo-run.md); N6 says what remains |
 | C26 | An injection kept in a branch, coming back in another sandbox | Each sandbox pushes only to its own branches, `rebuild --purge` deletes them, and agents never continue another's | [Shown on 2026-12-27](docs/evidence/2026-12-27-purge-run.md) for the purge; the rest: M4 |
 
 ### The infrastructure
@@ -101,6 +101,7 @@ An AI coding agent is root in a VM. It reads web pages, issues and repos, so **I
 | C31 | The forbidden-values list rebuilt by testing guesses | The first hit stops the sandbox's traffic until I look; the agent never learns which value | [Shown on 2026-12-27](docs/evidence/2026-12-27-first-full-run.md) for the stop and `resume` |
 | C32 | A read turned into a two-way channel: WebSocket, HTTP/2 upgrade, a body | Refused off the write list; the proxy rebuilds each request | M3 |
 | C33 | An injection kept across `rebuild` through the agents' setup | Its folders are outside the sandbox; what comes back enters them only as a diff I have read | M6 |
+| C34 | A private repo's code sent out | In a sandbox for private repos: only the hosts of its config are read, and on GitHub only its repos, but for `gh`'s two archives and GraphQL's queries; none of the tools that reach the internet from Anthropic's side passes; the logins in GitHub's answers are taken out; the bot's role is checked before each write | [Shown on 2026-12-28](docs/evidence/2026-12-28-private-repo-run.md), and [for the role](docs/evidence/2026-12-28-role-raised-run.md). What stays open: N6, N8 and N12 |
 
 ## Not covered
 
@@ -112,10 +113,10 @@ Said plainly, so that nobody counts on it.
 |---|---|
 | N1 | Everything the identities allow while the sandbox lives, through the proxy, on its own repos |
 | N2 | What reading reveals: the infrastructure's layout. Never Kubernetes Secrets, an SSH key or a disk snapshot, but ConfigMaps, pod variables and logs can hold a secret |
-| N3 | What the bot pushes to a public repo or to its fork is public at once, before any review |
+| N3 | What the bot pushes to a public repo or to its fork of one is public at once, before any review |
 | N4 | Data let out through a write identity, wherever what it writes can be read from outside or runs code with open internet |
 | N5 | A branch the bot pushed can be read by any sandbox that lists that repo, until it is purged. Its commits can still be read after that, by who knows their hash |
-| N6 | A private repo's `main` on GitHub Free, which has no rules there: the CLI accepts only those of an organization where the bot can only read, from a fork (D16, not tried from a sandbox yet): `main` then rests on that role, checked again before each write and when the sandbox uses GitHub an hour or more after the last check, and on workflows from forks getting no write token. The CLI cannot see how these workflows are set: an owner checks it |
+| N6 | A private repo's `main` on GitHub Free, which has no rules there: the CLI accepts only those of an organization where the bot can only read, from a fork (D16, [tried on 2026-12-28](docs/evidence/2026-12-28-private-repo-run.md)): `main` then rests on that role, checked again before each write and when the sandbox uses GitHub an hour or more after the last check, and on workflows from forks getting no write token. The CLI cannot see how these workflows are set: an owner checks it. A role raised in the seconds after a pull request can let its workflow run without an approval, with the agent's code and open internet ([what was seen on 2026-12-28](docs/evidence/2026-12-28-role-raised-run.md)) |
 | N7 | Without the `workflow` scope, local actions and the scripts that workflows call can still be changed. So no secret is within reach of a pull request, and where the bot is a collaborator, its runs are a way out |
 
 **Ways out of the restricted network**

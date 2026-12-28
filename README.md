@@ -18,6 +18,8 @@ It will need a paid Claude plan, since remote control requires one, and a free D
 
 Why not an existing tool: none found combines a VM on any OS, agents already under remote control, and identities created and revoked with the sandbox; the survey is in the plan's [What already exists](docs/plan.md#what-already-exists).
 
+A sandbox can work on a private repo too: [what its owner sets up](docs/private-repos.md).
+
 What it protects, what is built so far, and what it does not cover are in [THREAT_MODEL.md](THREAT_MODEL.md).
 
 ## Working on it

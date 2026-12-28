@@ -1,12 +1,14 @@
 package github
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -287,6 +289,34 @@ func TestStillBeforeWrites(t *testing.T) {
 			})
 		})
 	}
+}
+
+// The two expressions are what the scans replaced, for names of hosts that can exist (253 characters): they find no login in
+// what is left.
+func FuzzPrivateAnswer(f *testing.F) {
+	clone := regexp.MustCompile(`("temp_clone_token"\s*:\s*")[^"]*`)
+	link := regexp.MustCompile(`https://(?:codeload\.github\.com|[\w.-]{1,231}\.githubusercontent\.com|[\w.-]{1,231}\.blob\.core\.windows\.net)/[^"\s<>]*?(?:[?&;]|\\u0026)(?:token|jwt|sig)=[^"&\s<>\\]+`)
+	named := regexp.MustCompile(`(token|jwt|sig)=`)
+	const raw = "https://raw.githubusercontent.com/o/r/main/a?"
+	for _, s := range []string{
+		`{"temp_clone_token" : "SECRET","x":1}`, `"temp_clone_token"temp_clone_token":"SECRET"`, `{"x":"` + raw + `a=b\u0026token=SECRET\u0026c=d"}`,
+		`{"x":"https://a1.blob.core.windows.net/a?sig=SECRET&jwt=SECRET;token=SECRET"}`, `{"x":"https://example.com/?to=` + raw + `token=SECRET"}`,
+		`<img src="https://codeload.github.com/o/r?jwt=SECRET&to=https://example.com/?token=mine">`,
+	} {
+		f.Add([]byte(s))
+	}
+	f.Fuzz(func(t *testing.T, body []byte) {
+		if got, want := withoutCloneTokens(body), clone.ReplaceAll(body, []byte("$1")); !bytes.Equal(got, want) {
+			t.Errorf("%q becomes %q, not %q", body, got, want)
+		}
+		clean := withoutLinkTokens(body)
+		if left := link.Find(clean); left != nil {
+			t.Errorf("%q leaves %q", body, left)
+		}
+		if len(clean) > len(body) || !named.Match(body) && !bytes.Equal(clean, body) {
+			t.Errorf("%q becomes %q", body, clean)
+		}
+	})
 }
 
 // What a sandbox pushed comes back in an answer: it must not cost my machine more than its size.
