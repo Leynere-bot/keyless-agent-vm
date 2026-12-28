@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"regexp"
 	"slices"
 	"strings"
@@ -24,6 +25,7 @@ type Identity struct {
 	ID        int64     `json:"id"` // the bot's, which its commits' address holds
 	Upstreams []Repo    `json:"upstreams"`
 	Forks     []Repo    `json:"forks"`
+	Private   bool      `json:"private"` // the upstreams, and so the forks
 }
 
 // Token gives the token in use, or nothing.
@@ -50,8 +52,36 @@ func (i *Identity) Same(before *Identity) error {
 	return nil
 }
 
-// Scope is the only one that a token has here: with it, no private repo is in reach (docs/adr/0003-github-identity.md).
-const Scope = "public_repo"
+// Keeps refuses a config that would open a way out for the code that a sandbox can still hold: one that worked on the private
+// repos of an organization works on nothing else.
+func (i *Identity) Keeps(want Want) error {
+	if i == nil || !i.Private || len(i.Upstreams) == 0 {
+		return nil
+	}
+	org, _, _ := strings.Cut(i.Upstreams[0].Name, "/")
+	if !want.Private || slices.ContainsFunc(want.Upstreams, func(up string) bool {
+		owner, _, _ := strings.Cut(up, "/")
+		return !strings.EqualFold(owner, org)
+	}) {
+		return fmt.Errorf("this sandbox worked on private repos of %s, whose code it can still hold: work on anything else in a new one", org)
+	}
+	return nil
+}
+
+// Want is what a sandbox's config asks for.
+type Want struct {
+	Repos     []string // only read
+	Upstreams []string
+	Private   bool // the upstreams, all of one organization
+}
+
+// Scope is the only one that the token has: with public_repo, no private repo is in reach (docs/adr/0003-github-identity.md).
+func (w Want) Scope() string {
+	if w.Private {
+		return "repo"
+	}
+	return "public_repo"
+}
 
 // ErrRefused says that GitHub takes a token no more: it was revoked, or its time is over.
 var ErrRefused = errors.New("GitHub refuses this token")
@@ -146,20 +176,39 @@ type repo struct {
 	ID      string `json:"node_id"`
 	Private *bool  `json:"private"`
 	Fork    bool   `json:"fork"`
-	Owner   user   `json:"owner"`
+	Owner   owner  `json:"owner"`
 	Parent  *repo  `json:"parent"`
+	May     may    `json:"permissions"`
+}
+
+type owner struct {
+	user
+	Type string `json:"type"`
+}
+
+// may is what the account of the token can do on a repo, by GitHub's names.
+type may map[string]bool
+
+// onlyRead says whether it is the Read role: a name that this version does not know counts as more.
+func (m may) onlyRead() bool {
+	for what, yes := range m {
+		if yes && what != "pull" {
+			return false
+		}
+	}
+	return m["pull"]
 }
 
 func (r *repo) public() bool { return r.Private != nil && !*r.Private }
 
-// is says whether this is a public repo that still has this name.
-func (r *repo) is(name string) bool {
-	return r.public() && r.ID != "" && strings.EqualFold(r.Name, name)
+// is says whether this is a repo that still has this name, and is private or public as it should.
+func (r *repo) is(name string, private bool) bool {
+	return r.Private != nil && *r.Private == private && r.ID != "" && strings.EqualFold(r.Name, name)
 }
 
 // Check reads what a token opens, and refuses one that opens more than a sandbox needs. It gives what the proxy's rules need:
 // the bot, the upstreams, and the bot's forks of them.
-func Check(ctx context.Context, client *http.Client, token string, repos, upstreams []string) (*Identity, error) {
+func Check(ctx context.Context, client *http.Client, token string, want Want) (*Identity, error) {
 	if !classic.MatchString(token) {
 		return nil, unfit("this is not a classic token: a fine-grained one cannot open a pull request on a repo where the bot has no role")
 	}
@@ -175,35 +224,71 @@ func Check(ctx context.Context, client *http.Client, token string, repos, upstre
 	if bot.Login == "" || bot.ID <= 0 {
 		return nil, errors.New("GitHub does not say whose token this is")
 	}
-	if scopes := h.Get("X-Oauth-Scopes"); scopes != Scope {
-		return nil, unfit("the scopes of this token are %q, and must be %s alone", scopes, Scope)
+	if scopes := h.Get("X-Oauth-Scopes"); scopes != want.Scope() {
+		return nil, unfit("the scopes of this token are %q, and must be %s alone", scopes, want.Scope())
 	}
 	expires, err := expiry(h.Get("Github-Authentication-Token-Expiration"))
 	if err != nil {
 		return nil, err
 	}
-	own, err := a.own(ctx, bot.Login)
+	own, err := a.own(ctx, bot.Login, want)
 	if err != nil {
 		return nil, err
 	}
-	i := &Identity{Tokens: []string{token}, InUse: token, Expires: expires, Bot: bot.Login, ID: bot.ID}
-	for _, name := range repos {
-		if _, err := a.repo(ctx, name); err != nil {
+	i := &Identity{Tokens: []string{token}, InUse: token, Expires: expires, Bot: bot.Login, ID: bot.ID, Private: want.Private}
+	for _, name := range want.Repos {
+		if _, err := a.repo(ctx, name, false); err != nil {
 			return nil, err
 		}
 	}
-	for _, name := range upstreams {
-		up, err := a.repo(ctx, name)
+	for _, name := range want.Upstreams {
+		r, err := a.repo(ctx, name, want.Private)
 		if err != nil {
 			return nil, err
 		}
-		fork, err := a.forkOf(ctx, bot.Login, name, own)
+		if want.Private {
+			if err := a.outsider(ctx, bot.Login, r); err != nil {
+				return nil, err
+			}
+		}
+		up := &Repo{r.Name, r.ID}
+		fork, err := a.forkOf(ctx, bot.Login, name, own, want.Private)
 		if err != nil {
 			return nil, err
 		}
 		i.Upstreams, i.Forks = append(i.Upstreams, *up), append(i.Forks, *fork)
 	}
+	if want.Private { // each fork is of one upstream, so any other one is of a repo that the config does not name
+		for _, name := range own {
+			if !named(i.Forks, name) {
+				return nil, fmt.Errorf("this token sees a private repo that is no fork of an upstream of the config, %s", name)
+			}
+		}
+	}
 	return i, nil
+}
+
+// outsider refuses a private upstream where GitHub would let the bot do more than read. Its errors do not have the token
+// revoked: another one would see the same.
+func (a *account) outsider(ctx context.Context, bot string, up *repo) error {
+	org, _, _ := strings.Cut(up.Name, "/")
+	if up.Owner.Type != "Organization" {
+		return fmt.Errorf("identities.github: %s is of no organization: a private repo of a personal account gives its collaborators more than the Read role", up.Name)
+	}
+	if !up.May.onlyRead() {
+		return fmt.Errorf("the account of this token, %s, can do more than read on %s, or GitHub does not say: give it the Read role there", bot, up.Name)
+	}
+	_, err := a.read(ctx, "/orgs/"+org+"/members/"+url.PathEscape(bot), &struct{}{})
+	var status *statusError
+	switch {
+	case errors.As(err, &status) && status.status == http.StatusNotFound:
+		return nil
+	case errors.As(err, &status) && status.status == http.StatusNoContent:
+		return fmt.Errorf("the account of this token, %s, is a member of %s: make it an outside collaborator", bot, org)
+	case err == nil:
+		return fmt.Errorf("GitHub does not say in a way that this version reads whether %s is a member of %s", bot, org)
+	}
+	return err
 }
 
 func expiry(text string) (time.Time, error) {
@@ -224,8 +309,8 @@ const (
 )
 
 // own gives the names of the bot's repos: its forks, and nothing else. A role on another repo would be one more way to write
-// that GitHub does not refuse.
-func (a *account) own(ctx context.Context, bot string) ([]string, error) {
+// that GitHub does not refuse. With private upstreams, where the bot has the Read role, it gives the private ones only.
+func (a *account) own(ctx context.Context, bot string, want Want) ([]string, error) {
 	all, err := a.all(ctx, "/user/repos")
 	if err != nil {
 		return nil, err
@@ -233,14 +318,22 @@ func (a *account) own(ctx context.Context, bot string) ([]string, error) {
 	names := make([]string, 0, len(all))
 	for _, r := range all {
 		switch {
-		case !r.public():
+		case want.Private && slices.ContainsFunc(want.Upstreams, func(up string) bool { return r.is(up, true) }):
+			continue // its role is looked at with the rest of it
+		case want.Private && r.public() && slices.ContainsFunc(want.Upstreams, func(up string) bool { return strings.EqualFold(r.Name, up) }):
+			return nil, fmt.Errorf("identities.github: %s is public now, and the config says private", r.Name) // no other token would see it otherwise
+		case want.Private && !r.public() && !strings.EqualFold(r.Owner.Login, bot):
+			return nil, fmt.Errorf("this token sees a private repo that is no upstream of the config, %s: name it there, or end the access of %s", r.Name, bot)
+		case !want.Private && !r.public():
 			return nil, unfit("this token sees a private repo, %s", r.Name)
 		case !strings.EqualFold(r.Owner.Login, bot):
 			return nil, unfit("the account of this token, %s, has a role on %s: the bot has none on any repo but its forks", bot, r.Name)
 		case !r.Fork:
 			return nil, unfit("%s is a repo of the account of this token, %s, and no fork: is it the bot's?", r.Name, bot)
 		}
-		names = append(names, r.Name)
+		if r.public() != want.Private {
+			names = append(names, r.Name)
+		}
 	}
 	return names, nil
 }
@@ -265,31 +358,35 @@ func (a *account) all(ctx context.Context, from string) ([]repo, error) {
 	return nil, fmt.Errorf("the bot has more than %d repos", perPage*maxPages)
 }
 
-// repo reads a repo of the config, which must be public and still have this name.
-func (a *account) repo(ctx context.Context, name string) (*Repo, error) {
+// repo reads a repo of the config, which must be public or private as it says, and still have this name.
+func (a *account) repo(ctx context.Context, name string, private bool) (*repo, error) {
 	var r repo
+	kind := "public"
+	if private {
+		kind = "private"
+	}
 	_, err := a.read(ctx, "/repos/"+name, &r)
 	var status *statusError
 	switch {
 	case errors.As(err, &status) && status.status == http.StatusNotFound:
-		return nil, fmt.Errorf("identities.github: there is no public repo %s", name)
+		return nil, fmt.Errorf("identities.github: there is no %s repo %s that this token sees", kind, name)
 	case errors.As(err, &status) && status.status == http.StatusMovedPermanently:
 		return nil, fmt.Errorf("identities.github: %s has another name now", name)
 	case err != nil:
 		return nil, err
-	case !r.is(name):
-		return nil, fmt.Errorf("identities.github: GitHub does not give %s as a public repo", name)
+	case !r.is(name, private):
+		return nil, fmt.Errorf("identities.github: GitHub does not give %s as a %s repo", name, kind)
 	}
-	return &Repo{r.Name, r.ID}, nil
+	return &r, nil
 }
 
-func (a *account) forkOf(ctx context.Context, bot, upstream string, own []string) (*Repo, error) {
+func (a *account) forkOf(ctx context.Context, bot, upstream string, own []string, private bool) (*Repo, error) {
 	for _, name := range own {
 		var r repo
 		if _, err := a.read(ctx, "/repos/"+name, &r); err != nil {
 			return nil, err
 		}
-		if r.Parent != nil && strings.EqualFold(r.Parent.Name, upstream) && r.is(name) {
+		if r.Parent != nil && strings.EqualFold(r.Parent.Name, upstream) && r.is(name, private) {
 			return &Repo{r.Name, r.ID}, nil
 		}
 	}
@@ -298,14 +395,21 @@ func (a *account) forkOf(ctx context.Context, bot, upstream string, own []string
 
 // Access is what the proxy obeys for this identity, in a sandbox whose branches start with this. With no token in use, GitHub
 // is read as anybody can, and nothing is written: destroy still looks at what was pushed.
-func (i *Identity) Access(branches string, repos, upstreams []string) *Access {
+func (i *Identity) Access(branches string, want Want) *Access {
 	if i.Token() == "" {
-		return Planned(repos, upstreams)
+		return Planned(want)
 	}
-	return &Access{Bot: i.Bot, Token: i.Token, Branches: branches, Repos: repos, Upstreams: i.Upstreams, Forks: i.Forks, Client: &http.Client{}}
+	a := &Access{Bot: i.Bot, Token: i.Token, Branches: branches, Repos: want.Repos, Upstreams: i.Upstreams, Forks: i.Forks, Private: want.Private, Client: &http.Client{}}
+	if want.Private {
+		a.Again = func(ctx context.Context) error {
+			_, err := Check(ctx, a.Client, i.Token(), want)
+			return err
+		}
+	}
+	return a
 }
 
 // Planned is the access of a config with no token.
-func Planned(repos, upstreams []string) *Access {
-	return &Access{Bot: "bot", Token: func() string { return "" }, Branches: "bot/x-0/", Repos: slices.Concat(repos, upstreams), Client: &http.Client{}}
+func Planned(want Want) *Access {
+	return &Access{Bot: "bot", Token: func() string { return "" }, Branches: "bot/x-0/", Repos: slices.Concat(want.Repos, want.Upstreams), Private: want.Private, Client: &http.Client{}}
 }

@@ -29,8 +29,8 @@ var (
 	hides  = regexp.MustCompile("[#\\\\]|\"\"\"")                           // a comment, an escaped character, a text of several lines
 )
 
-// judgeGraph lets queries through, since the bot reads only what is public, and one mutation: createPullRequest, alone, from
-// a branch of this sandbox to an upstream.
+// judgeGraph lets queries through, since the bot reads only what is public and the private repos of the config, and one
+// mutation: createPullRequest, alone, from a branch of this sandbox to an upstream.
 func (g *rules) judgeGraph(body []byte) (string, error) {
 	all, err := fields(body, "query", "variables", "operationName")
 	if err != nil {

@@ -20,9 +20,8 @@ import (
 	"github.com/Leynere/keyless-agent-vm/internal/vault"
 )
 
-// ghVersion is gh's, with the checksums that GitHub publishes for Linux.
+// The checksums that GitHub publishes for github.GhVersion, on Linux.
 const (
-	ghVersion  = "2.108.0"
 	ghSumX64   = "09e70fd99387e52be0194131aafbac111d3404970ccc0a936f77654bba5f691e"
 	ghSumArm64 = "46bb1b078dc84ce817b6a14dc1eeb3e1d7c7e6c16f61a84b73ed8a2f4466df02"
 )
@@ -49,9 +48,6 @@ var revoking = 15 * time.Minute
 //
 // With no config, it asks for nothing, and only forgets a token that GitHub refuses: with it, not even a public repo is read.
 func (s *Setup) GitHub(ctx context.Context, vm string, c *config.Sandbox) error {
-	if c != nil && c.Identities.GitHub == nil {
-		return nil
-	}
 	held, err := s.Tokens.GitHub(vm)
 	if err != nil {
 		return err
@@ -59,25 +55,42 @@ func (s *Setup) GitHub(ctx context.Context, vm string, c *config.Sandbox) error 
 	if c == nil {
 		return s.forget(ctx, vm, held)
 	}
+	var want github.Want
+	if c.Identities.GitHub != nil {
+		want = gate.Wanted(c.Identities.GitHub)
+	}
+	if err := held.Keeps(want); err != nil {
+		return fmt.Errorf("identities.github: %w", err)
+	}
+	if c.Identities.GitHub == nil {
+		return nil
+	}
 	if held == nil {
 		held = &github.Identity{}
+	}
+	var known []github.Repo // whose settings its owner was asked to look at
+	if held.Private {
+		known = held.Upstreams
 	}
 	fresh := held.Token() == "" // no token to go on with later: whatever fails, its owner is waited for, and the one given is not lost
 	from := s.handOver(vm)
 	var next time.Time
 	told := ""
-	for first := true; ; first = false {
+	for start := true; ; start = false {
 		given, err := s.takeToken(vm, from, held)
 		if err != nil {
 			return err
 		}
-		if first || given || !next.IsZero() && time.Now().After(next) {
-			t, err := s.tryTokens(ctx, vm, held, c.Identities.GitHub)
+		if start || given || !next.IsZero() && time.Now().After(next) {
+			t, err := s.tryTokens(ctx, vm, held, want)
 			if err != nil {
 				return fmt.Errorf("the GitHub identity: %w", err)
 			}
 			if t.done {
 				s.sayToken(held, t, from.path)
+				if want.Private {
+					s.askSettings(held.Upstreams, known)
+				}
 				return nil
 			}
 			if ctx.Err() != nil {
@@ -94,12 +107,12 @@ func (s *Setup) GitHub(ctx context.Context, vm string, c *config.Sandbox) error 
 			fresh, next = true, time.Time{}
 			text := fmt.Sprintf("This sandbox needs a GitHub token, and has no network until then. In the browser of your own account, signed in to GitHub as the bot, open\n\n"+
 				"https://github.com/settings/tokens/new?description=%s&scopes=%s\n\n"+
-				"Leave %s alone ticked, choose when it expires, then save the token alone in %s. It is read, then deleted from there.", url.QueryEscape(short(vm)), github.Scope, github.Scope, from.path)
+				"Leave %s alone ticked, choose when it expires, then save the token alone in %s. It is read, then deleted from there.", url.QueryEscape(short(vm)), want.Scope(), want.Scope(), from.path)
 			if t.failed != nil {
 				next = time.Now().Add(again)
 				text = fmt.Sprintf("It is tried again every %v, or as soon as another token is in %s. If the config is what is wrong, stop this command.", again, from.path)
 			}
-			if text = t.why + text; first || given || text != told {
+			if text = t.why + text; start || given || text != told {
 				s.Say(text)
 				told = text
 			}
@@ -107,6 +120,22 @@ func (s *Setup) GitHub(ctx context.Context, vm string, c *config.Sandbox) error 
 		if err := pause(ctx); err != nil {
 			return err
 		}
+	}
+}
+
+// askSettings has an owner look at what the bot's token cannot read (docs/adr/0003-github-identity.md, "Private repos").
+func (s *Setup) askSettings(upstreams, known []github.Repo) {
+	text := "These repos are private, and GitHub does not let the bot read how they run the workflows of its pull requests. As their owner, check on each page, " +
+		"under \"Fork pull request workflows\", that an approval is required, and that no write token and no secret is sent. Without that, the agent's code could run there with open internet, or push to main:"
+	ask := false
+	for _, up := range upstreams {
+		if !slices.Contains(known, up) {
+			text += "\n  https://github.com/" + up.Name + "/settings/actions"
+			ask = true
+		}
+	}
+	if ask {
+		s.Say(text)
 	}
 }
 
@@ -118,6 +147,9 @@ func (s *Setup) forget(ctx context.Context, vm string, held *github.Identity) er
 		return nil //nolint:nilerr // it is kept, and what needs GitHub says that it does not answer
 	}
 	held.Drop(held.Token())
+	if held.Private {
+		s.Say("GitHub refuses this sandbox's token, so nobody can look from here at what it pushed to its private repos: its commits count as not pushed. To have them looked at, run start with a new token first")
+	}
 	return s.Tokens.KeepGitHub(vm, held)
 }
 
@@ -183,7 +215,7 @@ type tried struct {
 }
 
 // tryTokens finds one that works and that fits, the last one first, and forgets those that GitHub refuses.
-func (s *Setup) tryTokens(ctx context.Context, vm string, held *github.Identity, want *config.GitHub) (t tried, err error) {
+func (s *Setup) tryTokens(ctx context.Context, vm string, held *github.Identity, want github.Want) (t tried, err error) {
 	for _, token := range slices.Backward(slices.Clone(held.Tokens)) {
 		if t.done {
 			if gone, err := github.Revoked(ctx, s.Client, token); err == nil && gone {
@@ -191,7 +223,7 @@ func (s *Setup) tryTokens(ctx context.Context, vm string, held *github.Identity,
 			}
 			continue
 		}
-		now, err := github.Check(ctx, s.Client, token, want.Repos, want.Upstreams)
+		now, err := github.Check(ctx, s.Client, token, want)
 		if err == nil {
 			err = now.Same(held)
 		}
@@ -208,7 +240,7 @@ func (s *Setup) tryTokens(ctx context.Context, vm string, held *github.Identity,
 		case err != nil: // one before it can be of another account, and work
 			t.failed = errors.Join(t.failed, err)
 			t.later++
-			t.why += "A GitHub token of this sandbox could not be checked, and is kept: " + err.Error() + "\n\n"
+			t.why += "A GitHub token of this sandbox cannot be used now, and is kept: " + err.Error() + "\n\n"
 		default:
 			now.Tokens = held.Tokens
 			*held, t.done = *now, true
@@ -229,7 +261,7 @@ func (s *Setup) sayToken(held *github.Identity, t tried, path string) {
 		text += fmt.Sprintf(". To replace it, make another one, save it alone in %s, and run start again", path)
 	}
 	if t.later > 0 {
-		text += ". Run start again to try the one that could not be checked"
+		text += ". Run start again to try the one that could not be used"
 	}
 	if others := len(held.Tokens) - 1 - t.later; others > 0 {
 		text += fmt.Sprintf(". %d more of this sandbox still work: revoke them on https://github.com/settings/tokens", others)
@@ -420,9 +452,9 @@ func (s *Setup) dropRefused(ctx context.Context, vm string, held *github.Identit
 
 // hub sets git and gh up in the VM.
 func (s *Setup) hub(ctx context.Context, vm string, held *github.Identity) error {
-	s.Say("gh " + ghVersion + ": installed if it is not there yet")
+	s.Say("gh " + github.GhVersion + ": installed if it is not there yet")
 	address := strconv.FormatInt(held.ID, 10) + "+" + held.Bot + "@users.noreply.github.com"
-	if err := s.run(vm).Script(ctx, nil, gh, ghVersion, ghSumX64, ghSumArm64, held.Bot, address); err != nil {
+	if err := s.run(vm).Script(ctx, nil, gh, github.GhVersion, ghSumX64, ghSumArm64, held.Bot, address); err != nil {
 		return fmt.Errorf("gh is not set up: %w", err)
 	}
 	return nil
@@ -431,7 +463,11 @@ func (s *Setup) hub(ctx context.Context, vm string, held *github.Identity) error
 // hubRules are what the agents are told of GitHub.
 func hubRules(say func(string, ...any), held *github.Identity, branches string) {
 	say("\n## GitHub\n")
-	say("You are `%s`, with no role on the repos you work on. `git` and `gh` are set up.\n", held.Bot)
+	if held.Private {
+		say("You are `%s`, who can only read the repos you work on. They are private: their code and what they say go nowhere else. `git` and `gh` are set up.\n", held.Bot)
+	} else {
+		say("You are `%s`, with no role on the repos you work on. `git` and `gh` are set up.\n", held.Bot)
+	}
 	for i, up := range held.Upstreams {
 		say("- `%s`: work from its `main`, push to its fork `%s`.", up.Name, held.Forks[i].Name)
 	}
@@ -440,5 +476,11 @@ func hubRules(say func(string, ...any), held *github.Identity, branches string) 
 	say("- Open a pull request with `gh pr create --repo <upstream> --head %s:%s<topic>`.", held.Bot, branches)
 	say("- The other writes go through the REST API: `gh api repos/<upstream>/issues/<number>/comments -f body=…`, on your own pull requests only.")
 	say("- `gh pr view` needs `--json` and the fields you want, without `reviewRequests`: the token may not read teams.")
+	if held.Private {
+		say("- The workflows of your pull requests start once I approve them.")
+		say("- On GitHub, only the repos of this sandbox are read, but for GraphQL's queries. For the next page of a list, use `?page=2`: `gh api --paginate` is refused.")
+		say("- In what GitHub's API answers, the token in a link is taken out, in the text of a file or of a diff too: `git` gives them as they are.")
+		say("- There is no web search here, and no question that gives an image or a document by its address: send the file.")
+	}
 	say("- When a push is refused because of a workflow file that you did not change, the fork is behind: stop, and ask me to sync it.")
 }

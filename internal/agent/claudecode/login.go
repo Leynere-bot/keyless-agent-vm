@@ -30,6 +30,10 @@ type Store interface {
 
 // Login is the Claude login of one sandbox.
 type Login struct {
+	// Closed refuses the questions that would have Anthropic reach the internet for the sandbox. It is set before Rules.
+	Closed bool
+	Reads  []string // when it is, the hosts that the sandbox reads: Anthropic is asked about no other
+
 	store  Store
 	client *http.Client
 

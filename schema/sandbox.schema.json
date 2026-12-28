@@ -52,6 +52,12 @@
           "enum": ["refuse", "allow"],
           "default": "refuse"
         },
+        "read": {
+          "description": "The only hosts it reads, besides those of its agents, its identities and network.write. Without it, it reads any public site. One that fetches what it is asked for (a module proxy, a mirror), or that shows its owner what was asked, is a way out. Required with identities.github.private.",
+          "type": "array",
+          "uniqueItems": true,
+          "items": { "$ref": "#/$defs/host" }
+        },
         "write": {
           "description": "Other hosts that take a write: git's fetch only, unless any is true.",
           "type": "array",

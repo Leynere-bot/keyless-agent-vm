@@ -30,6 +30,7 @@ type site struct {
 	fails   atomic.Int64      // how many answers from now on
 	left    map[string]string // what else it answers, by path
 	refuses string            // branches that it does not delete, by the end of their names
+	lacks   string            // a path that it says is not there
 	stays   bool              // what is deleted is still shown
 	wrote   []string
 }
@@ -72,6 +73,9 @@ func (s *site) RoundTrip(r *http.Request) (*http.Response, error) {
 	}
 	if !ok && (token != "" || s.left == nil) { // what is public is read without a login
 		status = http.StatusUnauthorized
+	}
+	if s.lacks != "" && r.URL.Path == s.lacks {
+		status = http.StatusNotFound
 	}
 	if s.fails.Add(-1) >= 0 {
 		status = http.StatusBadGateway
@@ -127,7 +131,7 @@ type hubLab struct {
 
 func newHub(t *testing.T) *hubLab {
 	t.Helper()
-	l := &hubLab{site: &site{takes: map[string]string{token("a"): github.Scope, token("b"): github.Scope, token("w"): "public_repo, workflow"}, ends: time.Now().Add(30 * 24 * time.Hour)}, kept: &kept{}}
+	l := &hubLab{site: &site{takes: map[string]string{token("a"): "public_repo", token("b"): "public_repo", token("w"): "public_repo, workflow"}, ends: time.Now().Add(30 * 24 * time.Hour)}, kept: &kept{}}
 	l.Setup = made(&fake{})
 	l.Close = func(context.Context, string) error { l.closed++; return nil }
 	l.Handover, l.Tokens, l.Client = t.TempDir(), l.kept, &http.Client{Transport: l.site}
@@ -257,7 +261,7 @@ func TestGitHub(t *testing.T) {
 	}
 
 	// The new one is of an account with no fork: the same.
-	l.takes[token("o")] = github.Scope
+	l.takes[token("o")] = "public_repo"
 	l.said = nil
 	l.give(t, token("o"))
 	if err := l.hub(t); err != nil || !strings.Contains(l.said[0], "the-other") || l.i.InUse != token("a") {
@@ -350,7 +354,7 @@ func TestGitHubFails(t *testing.T) {
 
 	// Later, start fails, and says all that it found.
 	l.said = nil
-	l.takes[token("o")] = github.Scope
+	l.takes[token("o")] = "public_repo"
 	delete(l.takes, token("a"))
 	l.i.Tokens = []string{token("o"), token("w")}
 	if err := l.hub(t); err == nil || !strings.Contains(err.Error(), "the-other") || len(l.said) != 1 || !strings.Contains(l.said[0], "Revoke it") {
@@ -691,6 +695,102 @@ func TestOddFileForced(t *testing.T) {
 	l.give(t, "token: "+token("a"))
 	if err := l.Revoke(t.Context(), vm, true); err == nil || !strings.Contains(strings.Join(l.said, "\n"), "The bot's forks: ") {
 		t.Errorf("the settings of the forks are not looked at, and it is not said: %v, %q", err, l.said)
+	}
+}
+
+// For private repos, another scope is asked for, and their owner is told once what to look at.
+func TestPrivateRepos(t *testing.T) {
+	l := newHub(t)
+	hub := l.c.Identities.GitHub
+	hub.Upstreams, hub.Private = []string{"org/project"}, true
+	l.takes[token("r")] = "repo"
+	l.left = map[string]string{
+		"/user/repos":            `[{"full_name":"the-bot/project","private":true,"fork":true,"owner":{"login":"the-bot"}},{"full_name":"org/project","node_id":"R_up","private":true,"owner":{"login":"org"}}]`,
+		"/repos/org/project":     `{"full_name":"org/project","node_id":"R_up","private":true,"owner":{"login":"org","type":"Organization"},"permissions":{"pull":true}}`,
+		"/repos/the-bot/project": `{"full_name":"the-bot/project","node_id":"R_fork","private":true,"parent":{"full_name":"org/project"}}`,
+	}
+	l.lacks = "/orgs/org/members/the-bot"
+	l.Say = func(text string) {
+		if l.said = append(l.said, text); len(l.said) == 1 {
+			l.give(t, token("r"))
+		}
+	}
+	const page = "https://github.com/org/project/settings/actions"
+	if err := l.hub(t); err != nil || len(l.said) != 3 || !strings.Contains(l.said[0], "&scopes=repo\n") || !strings.Contains(l.said[2], page) || !l.i.Private {
+		t.Fatalf("%v, %q", err, l.said)
+	}
+	l.said = nil
+	if err := l.hub(t); err != nil || len(l.said) != 1 || strings.Contains(l.said[0], page) {
+		t.Errorf("at the next start: %v, %q", err, l.said)
+	}
+	// Those that a config gains are asked about, and those of a sandbox that worked on public repos before.
+	const more = "https://github.com/org/more/settings/actions"
+	hub.Upstreams = append(hub.Upstreams, "org/more")
+	old := l.left["/user/repos"]
+	l.left["/user/repos"] = strings.TrimSuffix(old, "]") + `,{"full_name":"the-bot/more","private":true,"fork":true,"owner":{"login":"the-bot"}},{"full_name":"org/more","node_id":"R_more","private":true,"owner":{"login":"org"}}]`
+	l.left["/repos/org/more"] = `{"full_name":"org/more","node_id":"R_more","private":true,"owner":{"login":"org","type":"Organization"},"permissions":{"pull":true}}`
+	l.left["/repos/the-bot/more"] = `{"full_name":"the-bot/more","node_id":"R_more_fork","private":true,"parent":{"full_name":"org/more"}}`
+	l.said = nil
+	if err := l.hub(t); err != nil || len(l.said) != 2 || strings.Contains(l.said[1], page) || !strings.Contains(l.said[1], more) {
+		t.Errorf("one more upstream: %v, %q", err, l.said)
+	}
+	l.i.Private, l.said = false, nil
+	if err := l.hub(t); err != nil || len(l.said) != 2 || !strings.Contains(l.said[1], page) || !strings.Contains(l.said[1], more) {
+		t.Errorf("public until now: %v, %q", err, l.said)
+	}
+	l.left["/user/repos"], hub.Upstreams = old, hub.Upstreams[:1]
+	if err := l.hub(t); err != nil {
+		t.Error(err)
+	}
+	text := string(instructions(l.c, nil, vm, l.i))
+	for _, want := range []string{"They are private", "once I approve them", "no web search"} {
+		if !strings.Contains(text, want) {
+			t.Errorf("no %q in %s", want, text)
+		}
+	}
+
+	// A role that was raised stops the start, and the token is not the one to blame.
+	good := l.left["/repos/org/project"]
+	l.left["/repos/org/project"] = strings.Replace(good, `"pull":true`, `"pull":true,"push":true`, 1)
+	l.said = nil
+	if err := l.hub(t); err == nil || !strings.Contains(err.Error(), "more than read") || strings.Contains(strings.Join(l.said, " "), "Revoke") {
+		t.Errorf("%v, %q", err, l.said)
+	}
+	l.holds(t, token("r"))
+	l.left["/repos/org/project"] = good
+
+	// Its code is still there once the config asks for something else.
+	for name, change := range map[string]func(){
+		"public repos":         func() { l.c.Identities.GitHub = &config.GitHub{Upstreams: []string{"owner/project"}} },
+		"another organization": func() { l.c.Identities.GitHub = &config.GitHub{Upstreams: []string{"other/project"}, Private: true} },
+		"no GitHub":            func() { l.c.Identities.GitHub = nil },
+	} {
+		change()
+		l.said = nil
+		if err := l.hub(t); err == nil || !strings.Contains(err.Error(), "in a new one") || len(l.said) != 0 {
+			t.Errorf("%s: %v, %q", name, err, l.said)
+		}
+	}
+}
+
+// destroy asks for nothing, and says why the work on a private repo counts as not pushed.
+func TestForgetPrivate(t *testing.T) {
+	for _, private := range []bool{true, false} {
+		l := newHub(t)
+		l.i = &github.Identity{Tokens: []string{token("x")}, InUse: token("x"), Bot: "the-bot", Private: private}
+		if err := l.GitHub(t.Context(), vm, nil); err != nil || l.i.Token() != "" || (len(l.said) == 1) != private {
+			t.Errorf("%v: %v, %q", private, err, l.said)
+		}
+	}
+}
+
+func TestReadsAreSaid(t *testing.T) {
+	c := &config.Sandbox{Name: "dev"}
+	for want, read := range map[string][]string{"You can read any public site.": nil, "after them: a.example, b.example.": {"a.example", "b.example"}, "after them: none.": {}} {
+		c.Network.Read = read
+		if text := string(instructions(c, nil, vm, nil)); !strings.Contains(text, want) {
+			t.Errorf("no %q in %s", want, text)
+		}
 	}
 }
 

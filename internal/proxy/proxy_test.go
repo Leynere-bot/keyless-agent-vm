@@ -86,6 +86,11 @@ func newLab(t *testing.T, change func(*Config)) *lab {
 		l.got = append(l.got, r)
 		l.mu.Unlock()
 		w.Header().Set("Alt-Svc", `h3=":443"`)
+		if r.URL.Path == "/moved" {
+			w.Header().Set("Location", r.URL.RawQuery)
+			w.WriteHeader(http.StatusFound)
+			return
+		}
 		if r.URL.Path == "/headers" {
 			lines, _ := strconv.Atoi(r.URL.RawQuery)
 			for i := range lines {
@@ -728,6 +733,35 @@ func TestSelfTest(t *testing.T) {
 	}
 	if got := l.received(); len(got) > 0 {
 		t.Error("the self-test left")
+	}
+}
+
+// With a list of reads, no other host is read, however the sandbox gets to it.
+func TestListedReads(t *testing.T) {
+	l := newLab(t, func(c *Config) { c.Read = []string{"example.com"} })
+	l.client.CheckRedirect = nil // it follows, as curl -L does
+	for to, want := range map[string]int{
+		"https://example.com/a": 200, "http://EXAMPLE.com./a": 200, "https://other.example.com/": 403, "http://other.example.com/": 403, "https://example.com:8443/a": 200,
+		"https://nowhere.example.com/": 403, "https://example.com/moved?https://other.example.com/?code": 403, "https://example.com/moved?https://example.com/b": 200,
+		"https://write.example.com/": 200, "https://api.example.com/": 200,
+	} {
+		l.received()
+		status, body := l.send("GET", to, "")
+		if status != want || want == 403 && !strings.Contains(body, "network.read") {
+			t.Errorf("%s: %d %s", to, status, body)
+		}
+		for _, r := range l.received() {
+			if strings.HasPrefix(r.Host, "other.") {
+				t.Errorf("%s: %s was reached", to, r.Host)
+			}
+		}
+	}
+	if status, _ := l.send("POST", "https://example.com/", "x"); status != 403 {
+		t.Errorf("a write to a host that is only read: %d", status)
+	}
+	l = newLab(t, func(c *Config) { c.Read = []string{} })
+	if status, _ := l.send("GET", "https://example.com/", ""); status != 403 {
+		t.Errorf("with an empty list: %d", status)
 	}
 }
 

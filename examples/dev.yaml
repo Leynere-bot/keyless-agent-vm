@@ -19,9 +19,11 @@ network:
   write: []
   # write:
   #   - host: gitlab.com  # git's fetch only
+  # read: [docs.python.org]  # the only hosts it reads; without this line, any public site
 identities:
   github:
     account: bot
     repos: []
+    # private: true  # the upstreams are private repos of one organization: network.read is then required
     upstreams:
       - OWNER/REPO

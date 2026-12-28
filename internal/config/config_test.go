@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"os"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"strings"
 	"testing"
@@ -58,7 +59,7 @@ func TestStrictDefaults(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if s.Network.Mode != "restricted" || s.Network.Unreadable != "refuse" || len(s.Network.Write) != 0 || s.Identities.GitHub != nil {
+	if s.Network.Mode != "restricted" || s.Network.Unreadable != "refuse" || len(s.Network.Write) != 0 || s.Network.Read != nil || s.Identities.GitHub != nil {
 		t.Errorf("without network and identities, got %+v and %+v", s.Network, s.Identities)
 	}
 }
@@ -85,6 +86,7 @@ func TestSandboxRefused(t *testing.T) {
 		"no days":                        {"lifetime: 30d", "lifetime: 0d", "lifetime"},
 		"a key given twice":              {"lifetime: 30d", "lifetime: 30d\nlifetime: 90d", "lifetime is given twice"},
 		"network mode misspelt":          {"mode: restricted", "mode: opened", "network.mode"},
+		"reads listed, all open":         {"mode: restricted", "mode: open\n  read: [example.com]", "network.read"},
 		"a wildcard write host":          {"write: []", "write: [{ host: '*.example.com' }]", "network.write.0.host"},
 		"an address as a write host":     {"write: []", "write: [{ host: 192.0.2.1 }]", "network.write.0.host"},
 		"a port in a write host":         {"write: []", "write: [{ host: 'example.com:8443' }]", "network.write.0.host"},
@@ -132,12 +134,48 @@ func TestSandboxRefused(t *testing.T) {
 	}
 }
 
+// What would let the code of private repos out is refused, whatever the order it is written in.
+func TestPrivateSandbox(t *testing.T) {
+	plain := regexp.MustCompile(`(?m)^ *#.*\n`).ReplaceAllString(example(t, "dev.yaml"), "") // its comments show the same keys
+	doc := change(t, plain, "    repos: []\n", "    repos: []\n    private: true\n")
+	good := change(t, doc, "  write: []\n", "  write: [{ host: gitlab.com }]\n  read: [proxy.golang.org]\n")
+	s, err := ParseSandbox(strings.NewReader(good), "dev")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !s.Identities.GitHub.Private || len(s.Network.Read) != 1 {
+		t.Errorf("%+v %+v", s.Identities.GitHub, s.Network)
+	}
+	if s, err = ParseSandbox(strings.NewReader(change(t, good, "[proxy.golang.org]", "[]")), "dev"); err != nil || s.Network.Read == nil {
+		t.Errorf("with nothing to read: %v", err)
+	}
+	for name, c := range map[string]struct{ from, to, says string }{
+		"no list of reads":           {"  read: [proxy.golang.org]\n", "", "network.read is needed"},
+		"an open network":            {"mode: restricted", "mode: open", "network.mode: open"},
+		"an open network, no list":   {"mode: restricted\n  write: [{ host: gitlab.com }]\n  read: [proxy.golang.org]", "mode: open", "network.mode: open would"},
+		"uploads that are not read":  {"mode: restricted", "unreadable: allow", "network.unreadable: allow"},
+		"a host for any write":       {"[{ host: gitlab.com }]", "[{ host: gitlab.com, any: true }]", "any: true"},
+		"upstreams of two owners":    {"      - OWNER/REPO", "      - OWNER/REPO\n      - OTHER/REPO", "one organization"},
+		"no upstream":                {"    repos: []\n    private: true\n    upstreams:\n      - OWNER/REPO", "    repos: [OWNER/REPO]\n    private: true", "there is none"},
+		"private, neither yes or no": {"private: true", "private: maybe", "identities.github.private"},
+		"a wildcard to read":         {"proxy.golang.org", "'*.golang.org'", "network.read.0"},
+		"an address to read":         {"proxy.golang.org", "192.0.2.1", "network.read.0"},
+		"a host to read, twice":      {"proxy.golang.org", "proxy.golang.org, proxy.golang.org", "network.read"},
+	} {
+		_, err := ParseSandbox(strings.NewReader(change(t, good, c.from, c.to)), "dev")
+		if err == nil || !strings.Contains(err.Error(), c.says) {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+}
+
 func TestSandboxAccepted(t *testing.T) {
 	doc := example(t, "dev.yaml")
 	for name, c := range map[string]struct{ from, to string }{
 		"an agent with a setup": {"claude-code: {}", "claude-code: { config: " + srv() + "setup }\ninstructions: " + srv() + "rules.md"},
 		"open network":          {"mode: restricted", "mode: open"},
 		"write hosts":           {"write: []", "write: [{ host: gitlab.com }, { host: mcp.example.com, any: true }]"},
+		"a list of reads":       {"write: []", "read: [example.com]"},
 		"a .github repo":        {"OWNER/REPO", "OWNER/.github"},
 	} {
 		t.Run(name, func(t *testing.T) {
