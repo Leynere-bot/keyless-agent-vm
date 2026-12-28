@@ -108,7 +108,7 @@ Research of 2026-12-16, redone on 2026-12-18 for the reframed need; the egress p
 | D3 | Language | **Go**: one binary for Windows, macOS and Linux. |
 | D4 | Visibility | **Public from F0** (changed on 2026-12-19, replacing "private until the trials and the threat model are done"): on GitHub Free, only a public repo gets rulesets, environments with required reviewers, Actions minutes free on every OS, code scanning and private vulnerability reporting. So my forbidden-values hook and gitleaks are in place before the first push, the plan is reread once before it, the trials' write-ups use placeholders from the start, and the README says it is built for my own use and shared as is, with no support promised (decided on 2026-12-19: a personal tool and a showcase, not a product), at an early stage with nothing to use yet. |
 | D5 | Name | **`keyless-agent-vm`** (chosen on 2026-12-19), also the CLI's command: VMs where AI agents have full control while holding no key, every identity's login staying in the proxy outside (D9). A personal tool and a showcase rather than a product, so a name that says what it does rather than a brand; `agentvm` and `agent-vm` are taken by other agent sandboxes. |
-| D6 | Infrastructure identities | **OVH and Cloudflare right after the MVP, Kubernetes once a cluster of mine exists, all read-only** (I1 to I3): agents read and run `plan`, every change goes through me. `gcloud` moved to later: no current project needs it. Only GitHub writes (confirmed on 2026-12-19); write access on another identity is for [later](#later). |
+| D6 | Infrastructure identities | **OVH, Cloudflare and Kubernetes, all read-only, only once working without them costs too much** (I1 to I3; changed on 2026-12-28, it was OVH and Cloudflare right after the MVP): agents read and run `plan`, every change goes through me. The infrastructure repo that they work on first needs none: they write its code and test it on a throwaway cluster in the sandbox, and I run what touches the real one. `gcloud` moved to later: no current project needs it. Only GitHub writes (confirmed on 2026-12-19); write access on another identity is for [later](#later). |
 | D7 | Scope and lifetime | **Not tied to a project. Long-lived, rebuilt in one command, several side by side.** |
 | D8 | Network | **Restricted by default** (decided on 2026-12-19, replacing "open, logged"): the proxy is the only way out; the agent reads anywhere (GET, HEAD) but never toward my machine or my local network, my public addresses included, and writes only to the write identities' hosts, the agents' providers and the hosts listed per sandbox (there, `git`'s fetch only, unless an entry is marked `any: true`), every write and URL checked against the forbidden values, the agents' providers aside (decided on 2026-12-19); logged by the proxy, outside the VM. `network.mode: open` per sandbox, through the proxy too (changed on 2026-12-23, [Network](#network)). |
 | D9 | Credentials | **No identity inside the VM** (decided on 2026-12-19): every identity, read-only ones included, is held by a proxy outside the VM, which adds it only to requests for its service and strips any login sent from inside, whatever its form; the VM holds at most placeholders, so a copy is useless and it dies with the sandbox. Dedicated, minimal rights, one set per sandbox, revoked at `destroy`. The proxy is this project's, run by the CLI, with either runtime: Docker Sandboxes' own works by host, method and path, so it can neither parse GitHub's GraphQL nor check writes against the forbidden values (decided on 2026-12-19); with Docker Sandboxes, its network rules leave each sandbox a single way out, its own port of this proxy, which holds the Claude login too (changed on 2026-12-22, from F1's trial: [The proxy](#the-proxy)). |
@@ -551,7 +551,7 @@ Decided on 2026-12-19 (D8): **restricted by default**; the agent reads the web f
 |---|---|---|---|
 | 1. Foundations | A public repo from the start, the risky points settled, its threat model and release path | F0 to F5 | 7.5 d (8 d with Multipass) |
 | 2. MVP | A restricted sandbox on my PC that this project's agents work in | M1 to M9 | 15.25 d |
-| 3. Infrastructure identities | Read-only Cloudflare and OVH through the proxy, then Kubernetes | I1, I2 (I3 once a cluster exists) | 2.75 d (+ 0.75 d) |
+| 3. Infrastructure identities | Read-only Kubernetes, Cloudflare and OVH through the proxy, each only if it is needed | I1, I2 (I3 once a cluster exists) | 2.75 d (+ 0.75 d) |
 | **Total** | | **17 issues** (+ I3) | **~25.5 d** |
 
 Stage 2 is costed for Docker Sandboxes since 2026-12-26 (Multipass: 1 d more, an image to write and a network rule on my machine). This project's proxy is needed in both cases ([The proxy](#the-proxy)), so F1 had two cases: Docker Sandboxes with this project's proxy as its only way out, **chosen on 2026-12-23** ([ADR 0001](adr/0001-runtime.md)), or Multipass. On 2026-12-22, F1's trial moved the Claude login from Docker Sandboxes' proxy to this one: F2 and M4 +0.25 d each with Docker Sandboxes, 23.5 d before it. Re-estimated on 2026-12-21 after D15 (fork mode only in the MVP, GraphQL writes refused but `createPullRequest`, headers on reads capped rather than listed: F3 −0.5 d, M3 −0.25 d, M4 −0.5 d, M5 −0.75 d): 25.5 to 27 d before it. On 2026-12-26, private repos came into the MVP (D16): M9, +2 d.
@@ -559,8 +559,8 @@ Stage 2 is costed for Docker Sandboxes since 2026-12-26 (Multipass: 1 d more, an
 ## Critical path
 
 ```
-F0 → F1 → F2 → F3 → F4 → M1 → M2 → M3 → M4 → M5 → M6 → M9 → M7 → M8 → I1 → I2
-I3 once a cluster of mine exists.
+F0 → F1 → F2 → F3 → F4 → M1 → M2 → M3 → M4 → M5 → M6 → M9 → M7 → M8
+I1, I2 and I3 after the MVP, in any order, each only if it is needed (D6). I3 needs a cluster of mine.
 F5 before M7 (in parallel with M1 to M6).
 Stage 2's issues filed from the ADRs of F1 and F2, what needs the GitHub token from F3's.
 ```
@@ -922,6 +922,8 @@ Decided on 2026-12-26 (D16), as [Private repos](#private-repos) describes. Numbe
 ## Stage 3: infrastructure identities, read-only
 
 Decided on 2026-12-18: agents get read access to OVH, Cloudflare and, once one exists, a Kubernetes cluster of mine, enough to read and run `terraform plan`. Every change (`apply`, Ansible, `kubectl` writes) stays on my machine or goes through pull requests. All three are added by the proxy (D9).
+
+**Not right after the MVP** (decided on 2026-12-28, D6): the agents first work on an infrastructure repo with none of these. When something fails on the real servers, I run the command and give them its output, without its identifiers. An identity is built once that costs too much. I3 would probably be the first, since a cluster is what needs the most looking at. The first of the three to be built brings the Bitwarden adapter, which is written under I1. A public repo's sandbox gets one only if its owner accepts that the agent reads the real identifiers: the proxy's check for the forbidden values does not stop one encoded on purpose.
 
 ### I1 Cloudflare identity
 
