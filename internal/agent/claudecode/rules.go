@@ -135,7 +135,7 @@ func (l *Login) admitAPI(r *http.Request) error {
 	}
 	if l.Closed && path == domainPath {
 		if asked, err := url.ParseQuery(r.URL.RawQuery); err != nil || len(asked) != 1 || len(asked["domain"]) != 1 || !slices.Contains(l.Reads, asked.Get("domain")) {
-			return errors.New("this sandbox reads only the hosts that its config lists (network.read), and this is not one of them")
+			return proxy.ErrUnlisted
 		}
 	}
 	rest := []string{query} // the path and the body are not the only places for an id

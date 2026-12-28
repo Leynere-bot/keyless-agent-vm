@@ -108,7 +108,7 @@ func (c orders) reads() []string {
 	if c.Network.Read == nil {
 		return nil
 	}
-	all := append([]string{}, c.Network.Read...)
+	all := slices.Clone(c.Network.Read)
 	if c.Agents.ClaudeCode != nil {
 		all = append(all, claudecode.Downloads)
 	}

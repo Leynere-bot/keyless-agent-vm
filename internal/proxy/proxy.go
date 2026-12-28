@@ -296,6 +296,9 @@ func (b both) Value(key any) any {
 
 var errBusy = errors.New("this sandbox has too many requests at one time: try again when some have ended")
 
+// ErrUnlisted refuses a host that network.read does not name.
+var ErrUnlisted = errors.New("this sandbox reads only the hosts that its config lists (network.read), and this is not one of them")
+
 var errStopped = errors.New("a forbidden value was found in a request of this sandbox: its traffic is stopped until its owner looks and resumes it")
 
 // forSandbox gives what the sandbox may know of a failed connection. The rest of the error can name my machine's address or
@@ -612,7 +615,7 @@ func (p *Proxy) admit(w http.ResponseWriter, r *http.Request, rule *Rule, host s
 	case (rule == nil || rule.Plain) && port < 1024 && port != 80 && port != 443:
 		return none, "", errors.New("only the ports 80, 443 and from 1024 speak HTTP")
 	case rule == nil && p.Read != nil && !slices.Contains(p.Read, host):
-		return none, "", errors.New("this sandbox reads only the hosts that its config lists (network.read), and this is not one of them")
+		return none, "", ErrUnlisted
 	case rule == nil:
 		return none, "", AdmitRead(r)
 	case !rule.Plain && (r.URL.Scheme != "https" || port != 443):
