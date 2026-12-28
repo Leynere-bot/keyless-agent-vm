@@ -12,7 +12,7 @@ The full text, with its reasons and dates, is the plan's [Decisions](../plan.md#
 | D3 | Go: one binary for Windows, macOS and Linux | |
 | D4 | Public from the first commit, for my own use, shared as is | |
 | D5 | The name: `keyless-agent-vm` | |
-| D6 | OVH and Cloudflare after the MVP, Kubernetes once a cluster exists, all read only | I1 to I3 |
+| D6 | OVH, Cloudflare and Kubernetes after the MVP, each only once it is needed, all read only | I1 to I3 |
 | D7 | A sandbox is not tied to a project, lives long, is rebuilt in one command, and several run side by side | |
 | D8 | Restricted network by default: reads anywhere but my side, writes only where an identity or the config allows | [ADR 0001](0001-runtime.md) for the open mode, M3 |
 | D9 | No identity inside the VM: this project's proxy holds each one and adds it only for its own service | M3, M4 |
