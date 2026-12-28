@@ -1,6 +1,6 @@
 # Security policy
 
-keyless-agent-vm is a personal project at an early stage: there is no release yet, so no version is supported.
+keyless-agent-vm is a personal project at an early stage. Only the latest release gets fixes.
 
 ## Reporting a vulnerability
 
@@ -10,4 +10,4 @@ The project has a single maintainer, so no response time is promised. A report i
 
 ## Scope
 
-The code in this repo, its release workflow and its published binaries; while most of the code is still to come, the design in [docs/plan.md](docs/plan.md) too. An identifier or a secret published here by mistake counts too: please report it the same way. A flaw in a tool this project builds on (Docker Sandboxes, Multipass, Claude Code, GitHub) goes to that tool's maintainers. The known limits, listed in [THREAT_MODEL.md](THREAT_MODEL.md) under "Not covered", are not vulnerabilities in themselves; a way around a control it says is covered is.
+The code in this repo, its release workflow, its published binaries and the design in [docs/plan.md](docs/plan.md). An identifier or a secret published here by mistake counts too: please report it the same way. A flaw in a tool this project builds on (Docker Sandboxes, Multipass, Claude Code, GitHub) goes to that tool's maintainers. The known limits, listed in [THREAT_MODEL.md](THREAT_MODEL.md) under "Not covered", are not vulnerabilities in themselves; a way around a control it says is covered is.
