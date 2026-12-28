@@ -3,6 +3,7 @@ package claudecode
 import (
 	"encoding/base64"
 	jsonv1 "encoding/json"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -26,20 +27,49 @@ func holds(v any, name string, is func(any) bool) bool {
 	return false
 }
 
+// addresses says whether such a reader finds what Anthropic would read by its address, but for what a tool was called with.
+func addresses(v any) bool {
+	switch v := v.(type) {
+	case map[string]any:
+		if v["type"] == "url" {
+			return true
+		}
+		for n, one := range v {
+			if (n != "input" || v["type"] != "tool_use") && addresses(one) {
+				return true
+			}
+		}
+	case []any:
+		return slices.ContainsFunc(v, addresses)
+	}
+	return false
+}
+
 func FuzzBody(f *testing.F) {
 	for _, s := range []string{
 		`{"mcp_servers":[{"url":"x"}]}`, `{"mcp\u005fservers":[],"tools":[{"type":"web_search_1"}]}`, `{"environment_id":"\u0065nv_01other0000000000000"}`,
 		`{"a":[{"environment_id":"` + noEnv + `"}],"session_id":"` + noSes + `"}`, `{"grant_type":"refresh_token","refresh_token":"x"}`, `{"a":1,"a":2}`,
 		`{"title":"` + myEnv + `","bridge":{"environment_id":null}}`, `{"bridge":{"environment_id":"` + myEnv + `"}}`,
+		`{"messages":[{"content":[{"type":"image","source":{"type":"url"}}]}]}`, `{"system":[{"input":{"type":"url"},"type":"tool_use"}]}`,
+		`{"messages":[{"input":[{"type":"url"}],"type":"document"},{"type":"tool_use","input":{},"x":{"type":"url"}}]}`,
 	} {
 		f.Add(s)
 	}
 	f.Fuzz(func(t *testing.T, body string) {
 		b := newBox(t)
 		var read any
-		_ = jsonv1.Unmarshal([]byte(body), &read)
+		unread := jsonv1.Unmarshal([]byte(body), &read)
 		if r := b.send("POST", api+"/v1/messages", body, b.mine()...); r.refused == nil {
 			top, _ := read.(map[string]any)
+			address := addresses(top["messages"]) || addresses(top["system"])
+			if unread == nil && strings.Contains(r.asks, "an address") != address {
+				t.Errorf("%q is said to ask for %q", body, r.asks)
+			}
+			b.login.Closed = true
+			if r := b.send("POST", api+"/v1/messages", body, b.mine()...); r.refused == nil && address {
+				t.Errorf("%q passes in a closed sandbox", body)
+			}
+			b.login.Closed = false
 			for name, v := range top {
 				if all, _ := v.([]any); strings.EqualFold(name, "mcp_servers") && (len(all) > 0 || v != nil && all == nil) {
 					t.Errorf("%q passes", body)

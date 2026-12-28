@@ -249,25 +249,44 @@ func judgeQuestion(body []byte, closed bool) (string, error) {
 }
 
 // addressed says whether a part of a conversation gives an image or a document by its address, wherever it is. What a tool was
-// called with is only data, and can look the same.
+// called with is only data, and can look the same. It reads the part once, and copies none of its levels: a sandbox chooses how
+// deep it is.
 func addressed(part jsontext.Value) bool {
-	switch part.Kind() {
-	case '[':
-		var all []jsontext.Value
-		return json.Unmarshal(part, &all) != nil || slices.ContainsFunc(all, addressed)
-	case '{':
-		all, err := object(part)
-		kind := text(all["type"])
-		if err != nil || kind == "url" {
-			return true
+	type level struct {
+		name  string // the last one read, in an object
+		tool  bool   // a tool was called: its input is data
+		input bool   // its input gives an address, which counts or not once its type is known: that can come after
+		gives bool   // the rest of it does
+	}
+	from := jsontext.NewDecoder(bytes.NewReader(part))
+	levels := []level{{}} // the first one is around the part
+	for {
+		token, err := from.ReadToken()
+		if err != nil {
+			return !errors.Is(err, io.EOF) || levels[0].gives
 		}
-		for name, value := range all {
-			if (name != "input" || kind != "tool_use") && addressed(value) {
-				return true
+		depth := len(levels) - 1
+		in := &levels[depth]
+		switch token.Kind() {
+		case '{', '[':
+			levels = append(levels, level{})
+		case '}', ']':
+			around := &levels[depth-1]
+			if found := in.gives || in.input && !in.tool; around.name == "input" {
+				around.input = around.input || found
+			} else {
+				around.gives = around.gives || found
+			}
+			levels = levels[:depth]
+		case '"':
+			if kind, count := from.StackIndex(depth); kind == '{' && count%2 == 1 {
+				in.name = token.String()
+			} else if in.name == "type" {
+				kind := token.String()
+				in.tool, in.gives = kind == "tool_use", in.gives || kind == "url"
 			}
 		}
 	}
-	return false
 }
 
 // id finds an environment or a session in a text, by the look of Anthropic's: a branch can be named env_setup.
