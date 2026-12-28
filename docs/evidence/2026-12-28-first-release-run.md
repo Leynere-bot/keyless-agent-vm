@@ -6,7 +6,7 @@
 - **Versions**: Windows 11, `gh` 2.97.0 on Windows and 2.108.0 on Linux, Go 1.27.5
 - **Run by**: me, with an install script and a program of mine that are not in this repo; an agent in my own session checked the release's files
 
-33 rows: 32 passed, 1 failed (R11), by a fault of my program: that row proves nothing, for or against.
+33 rows: 32 passed, 1 failed (R11), by a fault of my program: that row proves nothing, for or against. It was [settled the same day](2026-12-28-acceptance-run.md#what-github-itself-refuses-the-bot).
 
 ## How to do it again
 
