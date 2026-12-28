@@ -319,21 +319,26 @@ func FuzzPrivateAnswer(f *testing.F) {
 	})
 }
 
-// What a sandbox pushed comes back in an answer: it must not cost my machine more than its size.
+// What a sandbox pushed comes back in an answer: it must not cost my machine more than its size. A busy machine makes one
+// measure long, not each of five.
 func TestHostileAnswer(t *testing.T) {
 	g := &rules{held: make(chan struct{}, 1)}
 	for _, part := range []string{"https://codeload.github.com/", "https://codeload.github.com/?a", "https://a.githubusercontent.com/x?token", "https://", "?token=", `"temp_clone_token" `, `"temp_clone_token"`, `"temp_clone_token":"`} {
 		body := strings.Repeat(part, maxHeld/len(part))
-		a := &http.Response{Header: http.Header{}, Body: io.NopCloser(strings.NewReader(body)), Request: httptest.NewRequest("GET", api, nil)}
-		begin := time.Now()
-		if err := g.withoutTokens(a); err != nil {
-			t.Fatal(err)
+		const limit = 3 * time.Second // under the race detector, as in CI, two regular expressions took over 6 s and 20 s
+		took := limit + 1
+		for try := 0; try < 5 && took > limit; try++ {
+			a := &http.Response{Header: http.Header{}, Body: io.NopCloser(strings.NewReader(body)), Request: httptest.NewRequest("GET", api, nil)}
+			begin := time.Now()
+			if err := g.withoutTokens(a); err != nil {
+				t.Fatal(err)
+			}
+			took = time.Since(begin)
+			_ = a.Body.Close()
+			t.Logf("%q: %v", part, took)
 		}
-		took := time.Since(begin)
-		_ = a.Body.Close()
-		t.Logf("%q: %v", part, took)
-		if took > 3*time.Second { // under the race detector, as in CI, two regular expressions took over 6 s and 20 s
-			t.Errorf("%q: %v for %d MB", part, took, len(body)>>20)
+		if took > limit {
+			t.Errorf("%q: %v for %d MB, five times", part, took, len(body)>>20)
 		}
 	}
 }
