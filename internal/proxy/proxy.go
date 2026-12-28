@@ -626,13 +626,16 @@ func (p *Proxy) admit(w http.ResponseWriter, r *http.Request, rule *Rule, host s
 	if err := rule.Admit(r); err != nil || rule.Unchecked && rule.Body == nil {
 		return none, "", err
 	}
-	if r.ContentLength == 0 {
-		if rule.Body != nil && r.Method != http.MethodGet && r.Method != http.MethodHead {
-			asks, err = rule.Body(r, nil)
-		}
-		return none, asks, err
+	write := r.Method != http.MethodGet && r.Method != http.MethodHead
+	if give = none; r.ContentLength != 0 {
+		give, asks, err = p.holdBody(w, r, rule, encoding, exempt)
+	} else if rule.Body != nil && write {
+		asks, err = rule.Body(r, nil)
 	}
-	return p.holdBody(w, r, rule, encoding, exempt)
+	if err == nil && rule.Last != nil && write {
+		err = rule.Last(r, asks)
+	}
+	return give, asks, err
 }
 
 // turn waits for one of the few places to check in, so that a sandbox cannot take every processor.

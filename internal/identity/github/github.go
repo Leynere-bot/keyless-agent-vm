@@ -89,7 +89,15 @@ const (
 
 // still refuses every request once the token opens something else than it did. It is asked when a request comes, not by a
 // clock of its own: a machine that slept looks before it lets one through.
-func (g *rules) still(ctx context.Context) error {
+func (g *rules) still(ctx context.Context) error { return g.look(ctx, fresh) }
+
+// stillNow is still before a write, however recent the last look that let requests through. With more than the Read role,
+// GitHub runs the workflow of a pull request without an approval, with the agent's code and open internet, and an owner's own
+// workflow can trust who comments. It comes once the write is read whole: its sender chooses how long that takes.
+func (g *rules) stillNow(ctx context.Context) error { return g.look(ctx, 0) }
+
+// look asks again when the last answer is older than holds.
+func (g *rules) look(ctx context.Context, holds time.Duration) error {
 	if g.Again == nil {
 		return nil
 	}
@@ -99,7 +107,6 @@ func (g *rules) still(ctx context.Context) error {
 	case <-ctx.Done():
 		return ctx.Err()
 	}
-	holds := fresh
 	if g.changed {
 		holds = retry
 	}
@@ -147,8 +154,8 @@ func (a Access) Rules() (map[string]*proxy.Rule, error) {
 	}
 	g := &rules{Access: a, client: &client, known: map[string]bool{}, held: make(chan struct{}, 16), turn: make(chan struct{}, 1), now: time.Now}
 	all := map[string]*proxy.Rule{
-		apiHost: {Admit: g.admitAPI, Body: g.judgeAPI, Refusal: refusalAPI, LogPath: true},
-		webHost: {Admit: g.admitGit, Body: g.judgePush, Parts: unpack, Answer: answerPush, Refusal: refusalGit, LogPath: true},
+		apiHost: {Admit: g.admitAPI, Body: g.judgeAPI, Last: g.lastAPI, Refusal: refusalAPI, LogPath: true},
+		webHost: {Admit: g.admitGit, Body: g.judgePush, Last: g.lastPush, Parts: unpack, Answer: answerPush, Refusal: refusalGit, LogPath: true},
 	}
 	if a.Private {
 		all[apiHost].Answer = g.withoutTokens

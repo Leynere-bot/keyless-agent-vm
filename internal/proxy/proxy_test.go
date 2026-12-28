@@ -1007,6 +1007,50 @@ func TestWorkIsBounded(t *testing.T) {
 	waiting.Wait()
 }
 
+// A rule that waits for a server before a write holds up none of the other requests.
+func TestLastHoldsNoPlace(t *testing.T) {
+	asked, let := make(chan string), make(chan struct{})
+	l := newLab(t, func(c *Config) {
+		c.Rules["api.example.com"].Body = func(_ *http.Request, body []byte) (string, error) {
+			if string(body) == "no" {
+				return "", errors.New("not this one")
+			}
+			return "asks " + string(body), nil
+		}
+		c.Rules["api.example.com"].Last = func(_ *http.Request, asks string) error {
+			asked <- asks
+			<-let
+			return errors.New("closed")
+		}
+	})
+	if status, _ := l.send("GET", "https://api.example.com/", ""); status != 200 {
+		t.Errorf("a read: %d", status)
+	}
+	if status, body := l.send("POST", "https://api.example.com/", "no"); status != 403 || !strings.Contains(body, "not this one") {
+		t.Errorf("refused by its body: %d %s", status, body)
+	}
+	var writes sync.WaitGroup
+	for i := range cap(l.checks) + 2 {
+		method, sent := "POST", "it"
+		if i == 0 {
+			method, sent = "DELETE", ""
+		}
+		writes.Go(func() {
+			if status, body := l.send(method, "https://api.example.com/", sent); status != 403 || !strings.Contains(body, "closed") {
+				t.Errorf("%s: %d %s", method, status, body)
+			}
+		})
+		if asks := <-asked; asks != "asks "+sent {
+			t.Errorf("%s asks %q", method, asks)
+		}
+	}
+	if status, body := l.send("GET", "https://example.com/", ""); status != 200 {
+		t.Errorf("held up: %d %s", status, body)
+	}
+	close(let)
+	writes.Wait()
+}
+
 func TestSmallThings(t *testing.T) {
 	l := newLab(t, nil)
 	if _, status := l.raw("GET http://example.com HTTP/1.1\r\nHost: example.com\r\nAUTH\r\n\r\n"); status != 200 {

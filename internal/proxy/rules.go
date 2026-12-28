@@ -28,6 +28,9 @@ type Rule struct {
 	// unpacks the body up to a limit, and hands over each content to look for the forbidden values in. One body is unpacked
 	// at a time.
 	Parts func(r *http.Request) Unpack
+	// Last refuses a write that Body let through, for what only the network tells. It comes once the body is whole and checked,
+	// and holds none of the few places to check in: Body must not wait for a server.
+	Last func(r *http.Request, asks string) error
 	// Answer changes an answer before the sandbox gets it, or blocks it: the sandbox reads the error, which tells nothing of
 	// my side. It finds in the answer's request the context that Admit and Body left there.
 	Answer func(*http.Response) error
