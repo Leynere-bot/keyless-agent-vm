@@ -91,9 +91,9 @@ const (
 // clock of its own: a machine that slept looks before it lets one through.
 func (g *rules) still(ctx context.Context) error { return g.look(ctx, fresh) }
 
-// stillNow is still before a write, however recent the last look that let requests through. With more than the Read role, GitHub runs the workflow of a
-// pull request without an approval, with the agent's code and open internet, and an owner's own workflow can trust who
-// comments. It comes once the write is read whole: its sender chooses how long that takes.
+// stillNow is still before a write, however recent the last look that let requests through. With more than the Read role,
+// GitHub runs the workflow of a pull request without an approval, with the agent's code and open internet, and an owner's own
+// workflow can trust who comments. It comes once the write is read whole: its sender chooses how long that takes.
 func (g *rules) stillNow(ctx context.Context) error { return g.look(ctx, 0) }
 
 // look asks again when the last answer is older than holds.

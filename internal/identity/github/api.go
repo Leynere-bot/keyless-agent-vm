@@ -214,6 +214,8 @@ const maxHeld = 8 << 20 // bytes of an answer that is read whole
 const (
 	cloneField = `"temp_clone_token"`
 	scheme     = "https://"
+	blanks     = " \t\r\n\f"
+	linkEnds   = `"<>` + blanks
 )
 
 // withoutCloneTokens takes out the login that GitHub's API gives with what it says of a private repo: anybody can clone with
@@ -228,11 +230,11 @@ func withoutCloneTokens(b []byte) []byte {
 			return clean
 		}
 		clean, b = append(clean, cloneField[:len(cloneField)-1]...), b[len(before)+len(cloneField)-1:] // its last quote can open the next one
-		value, is := bytes.CutPrefix(bytes.TrimLeft(after, " \t\r\n\f"), []byte(":"))
+		value, is := bytes.CutPrefix(bytes.TrimLeft(after, blanks), []byte(":"))
 		if !is {
 			continue
 		}
-		if value, is = bytes.CutPrefix(bytes.TrimLeft(value, " \t\r\n\f"), []byte(`"`)); !is {
+		if value, is = bytes.CutPrefix(bytes.TrimLeft(value, blanks), []byte(`"`)); !is {
 			continue
 		}
 		clean = append(clean, b[:len(b)-len(value)]...)
@@ -248,43 +250,33 @@ func withoutCloneTokens(b []byte) []byte {
 func withoutLinkTokens(b []byte) []byte {
 	clean := make([]byte, 0, len(b))
 	for {
-		at := bytes.Index(b, []byte(scheme))
-		if at < 0 {
-			return append(clean, b...)
+		before, after, found := bytes.Cut(b, []byte(scheme))
+		clean = append(clean, before...)
+		if !found {
+			return clean
 		}
-		clean, b = append(clean, b[:at]...), b[at:]
-		end := bytes.IndexAny(b, "\"<> \t\r\n\f")
+		clean, b = append(clean, scheme...), after
+		if !ofFiles(b) { // the rest of this link can hold another one
+			continue
+		}
+		end := bytes.IndexAny(b, linkEnds)
 		if end < 0 {
 			end = len(b)
 		}
 		link := b[:end]
 		b = b[end:]
-		for len(link) > 0 { // one link can hold another one
-			next := bytes.Index(link[len(scheme):], []byte(scheme))
-			if ofFiles(link[len(scheme):]) || next < 0 {
-				break
-			}
-			next += len(scheme)
-			clean, link = append(clean, link[:next]...), link[next:]
-		}
-		if !ofFiles(link[len(scheme):]) {
-			clean = append(clean, link...)
-			continue
-		}
 		for {
-			is := bytes.IndexByte(link, '=')
-			if is < 0 {
-				clean = append(clean, link...)
+			name, value, is := bytes.Cut(link, []byte("="))
+			clean = append(clean, name...)
+			if !is {
 				break
 			}
-			login := linkLogin.Match(link[max(0, is-len(`\u0026token`)):is])
-			clean, link = append(clean, link[:is+1]...), link[is+1:]
-			if login {
-				value := bytes.IndexAny(link, "&\\")
-				if value < 0 {
-					value = len(link)
+			clean, link = append(clean, '='), value
+			if linkLogin.Match(name[max(0, len(name)-len(`\u0026token`)):]) {
+				if end = bytes.IndexAny(value, "&\\"); end < 0 {
+					end = len(value)
 				}
-				link = link[value:]
+				link = value[end:]
 			}
 		}
 	}
@@ -292,11 +284,11 @@ func withoutLinkTokens(b []byte) []byte {
 
 var linkLogin = regexp.MustCompile(`([?&;]|\\u0026)(token|jwt|sig)$`)
 
-// ofFiles says whether a link, without its scheme, is to one of the hosts where GitHub keeps files.
+// ofFiles says whether what follows the scheme of a link is one of the hosts where GitHub keeps files, and a path.
 func ofFiles(link []byte) bool {
 	host := link[:min(len(link), 254)] // no name is longer
-	end := bytes.IndexByte(host, '/')
-	if end < 0 {
+	end := bytes.IndexAny(host, "/"+linkEnds)
+	if end < 0 || host[end] != '/' {
 		return false
 	}
 	host = host[:end]
