@@ -756,10 +756,10 @@ func TestSettings(t *testing.T) {
 		{config.Network{Mode: "open", Unreadable: "allow"}, true, true},
 		{config.Network{}, false, false},
 	} {
-		if got := settings(orders{Network: c.network}, nil, s, all, kept, slog.New(slog.DiscardHandler)); got.Read != nil {
+		got := settings(orders{Network: c.network}, nil, s, all, kept, slog.New(slog.DiscardHandler))
+		if got.Read != nil {
 			t.Errorf("%+v: reads only %q", c.network, got.Read)
 		}
-		got := settings(orders{Network: c.network}, nil, s, all, kept, slog.New(slog.DiscardHandler))
 		if got.Unreadable != c.unreadable || got.Open != c.open || !got.Stopped || got.Rules["a.example"] == nil || got.Side().Refused(mine) == nil {
 			t.Errorf("%+v: %+v", c.network, got)
 		}
@@ -1059,12 +1059,12 @@ func TestPrivate(t *testing.T) {
 	none.Network.Read = []string{}
 	const search = `{"tools":[{"type":"web_search_20260318"}],"mcp_servers":[]}`
 	for _, c := range []struct {
-		name           string
-		config         *config.Sandbox
-		listed, any    string // what a read says
-		private, wants bool
+		name        string
+		config      *config.Sandbox
+		listed, any string // what a read says
+		private     bool
 	}{
-		{"private", &private, "502", "403", true, true}, {"again, for destroy", nil, "502", "403", true, true}, {"nothing listed", &none, "403", "403", true, true}, {"public", &public, "502", "502", false, false},
+		{"private", &private, "502", "403", true}, {"again, for destroy", nil, "502", "403", true}, {"nothing listed", &none, "403", "403", true}, {"public", &public, "502", "502", false},
 	} {
 		if err := g.Start(ctx, vm, c.config); err != nil {
 			t.Fatal(err)
@@ -1085,7 +1085,7 @@ func TestPrivate(t *testing.T) {
 		}
 		text, _ := io.ReadAll(a.Body)
 		_ = a.Body.Close()
-		if a.StatusCode != 403 || strings.Contains(string(text), "private repos") != c.wants {
+		if a.StatusCode != 403 || strings.Contains(string(text), "private repos") != c.private {
 			t.Errorf("%s: a question: %d %s", c.name, a.StatusCode, text)
 		}
 		// What is asked before a page is read. This sandbox has no Claude login, so each is refused here: none goes out.
