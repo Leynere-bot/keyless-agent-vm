@@ -133,6 +133,13 @@ func (g *rules) judgePush(r *http.Request, body []byte) (string, error) {
 	return strings.Join(asks, ", "), nil
 }
 
+func (g *rules) lastPush(r *http.Request, _ string) error {
+	if _, asked := gitPath(r); asked != push {
+		return nil
+	}
+	return g.stillNow(r.Context())
+}
+
 // refusalGit says why a push is refused as a git server does: git shows nothing of any other answer.
 func refusalGit(r *http.Request, body []byte, why string) (int, string, []byte) {
 	if _, asked := gitPath(r); asked != push {

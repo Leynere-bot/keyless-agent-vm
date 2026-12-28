@@ -3,6 +3,7 @@ package github
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -237,6 +238,76 @@ func TestStillAlone(t *testing.T) {
 	}
 }
 
+// With more than the Read role, GitHub runs the workflow of a pull request without an approval, and an owner's own workflow can
+// trust who comments: each write waits for a look of its own, once it is read whole.
+func TestStillBeforeWrites(t *testing.T) {
+	const pulls = api + "/repos/owner/project/pulls"
+	pushed := "0000000000000000000000000000000000000000 1111111111111111111111111111111111111111 refs/heads/bot/dev-a1/x\x00report-status"
+	pushed = fmt.Sprintf("%04x%s0000PACK", len(pushed)+4, pushed)
+	for name, w := range map[string][]string{
+		"a pull request":    {"POST", pulls, `{"title":"t","base":"main","head":"the-bot:bot/dev-a1/x"}`},
+		"by GraphQL":        {"POST", api + "/graphql", `{"query":"mutation { createPullRequest(input: {repositoryId: \"R_up\", headRefName: \"the-bot:bot/dev-a1/x\", baseRefName: \"main\", title: \"t\"}) { clientMutationId } }"}`},
+		"a push":            {"POST", web + "/the-bot/project.git/git-receive-pack", pushed, "Content-Type", "application/x-git-receive-pack-request"},
+		"a comment":         {"POST", api + "/repos/owner/project/issues/7/comments", `{"body":"x"}`},
+		"a comment removed": {"DELETE", api + "/repos/owner/project/issues/comments/10", ""},
+		"a changed comment": {"PATCH", api + "/repos/owner/project/issues/comments/10", `{"body":"x"}`},
+	} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				looks, raised := 0, false
+				a := access(&fake{answers: map[string]string{
+					"/repos/owner/project/issues/7":           `{"user":{"login":"the-bot"},"pull_request":{"url":"x"}}`,
+					"/repos/owner/project/issues/comments/10": `{"user":{"login":"the-bot"}}`,
+				}})
+				a.Private, a.Again = true, func(context.Context) error {
+					looks++
+					if raised {
+						return errors.New("more than read")
+					}
+					return nil
+				}
+				rules, err := a.Rules()
+				if err != nil {
+					t.Fatal(err)
+				}
+				write := func() error { _, _, err := ask(t, rules, w[0], w[1], w[2], w[3:]...); return err }
+				if err := write(); err != nil || looks != 2 {
+					t.Fatalf("%v, %d looks", err, looks)
+				}
+				if _, _, err := ask(t, rules, "GET", pulls, ""); err != nil || looks != 2 {
+					t.Errorf("a read: %v, %d looks", err, looks)
+				}
+				raised = true
+				if err := write(); err == nil || !strings.Contains(err.Error(), "closed to this sandbox") || looks != 3 {
+					t.Errorf("a write once the role is raised: %v, %d looks", err, looks)
+				}
+				if _, _, err := ask(t, rules, "GET", pulls, ""); err == nil || looks != 3 {
+					t.Errorf("a read after it: %v, %d looks", err, looks)
+				}
+			})
+		})
+	}
+}
+
+// What a sandbox pushed comes back in an answer: it must not cost my machine more than its size.
+func TestHostileAnswer(t *testing.T) {
+	g := &rules{held: make(chan struct{}, 1)}
+	for _, part := range []string{"https://codeload.github.com/", "https://codeload.github.com/?a", "https://a.githubusercontent.com/x?token", "https://", "?token=", `"temp_clone_token" `, `"temp_clone_token"`, `"temp_clone_token":"`} {
+		body := strings.Repeat(part, maxHeld/len(part))
+		a := &http.Response{Header: http.Header{}, Body: io.NopCloser(strings.NewReader(body)), Request: httptest.NewRequest("GET", api, nil)}
+		begin := time.Now()
+		if err := g.withoutTokens(a); err != nil {
+			t.Fatal(err)
+		}
+		took := time.Since(begin)
+		_ = a.Body.Close()
+		t.Logf("%q: %v", part, took)
+		if took > 3*time.Second { // under the race detector, as in CI, two regular expressions took over 6 s and 20 s
+			t.Errorf("%q: %v for %d MB", part, took, len(body)>>20)
+		}
+	}
+}
+
 func privateRules(t *testing.T) map[string]*proxy.Rule {
 	t.Helper()
 	a := access(&fake{})
@@ -313,6 +384,9 @@ func TestPrivateAnswers(t *testing.T) {
 	for _, one := range [][2]string{ // GitHub's answer, then what enters the sandbox
 		{`{"name":"r","temp_clone_token":"SECRET","x":1}`, `{"name":"r","temp_clone_token":"","x":1}`},
 		{`[{"base":{"temp_clone_token" : "SECRET"}},{"temp_clone_token":""}]`, `[{"base":{"temp_clone_token" : ""}},{"temp_clone_token":""}]`},
+		{`"temp_clone_token"temp_clone_token"` + "\f:\f" + `"SECRET"`, `"temp_clone_token"temp_clone_token"` + "\f:\f" + `""`},
+		{`{"temp_clone_token": "SECRET`, `{"temp_clone_token": "`},
+		{`{"x":"temp_clone_token","temp_clone_token"` + "\n:\t" + `"SECRET","y":"z"}`, `{"x":"temp_clone_token","temp_clone_token"` + "\n:\t" + `"","y":"z"}`},
 		{`{"temp_clone_token":null}`, `{"temp_clone_token":null}`},
 		{`{"download_url":"` + raw + `token=SECRET","size":2}`, `{"download_url":"` + raw + `token=","size":2}`},
 		{`{"download_url":"` + raw + `a=b\u0026token=SECRET\u0026c=d"}`, `{"download_url":"` + raw + `a=b\u0026token=\u0026c=d"}`},
@@ -320,6 +394,12 @@ func TestPrivateAnswers(t *testing.T) {
 		{`{"download_url":"https://media.githubusercontent.com/media/o/r/main/a?token=SECRET"}`, `{"download_url":"https://media.githubusercontent.com/media/o/r/main/a?token="}`},
 		{`{"x":"https://a1.blob.core.windows.net/a?se=1&sig=SECRET%3D&sp=r"}`, `{"x":"https://a1.blob.core.windows.net/a?se=1&sig=&sp=r"}`},
 		{`<img src="https://private-user-images.githubusercontent.com/1/2.png?jwt=SECRET">`, `<img src="https://private-user-images.githubusercontent.com/1/2.png?jwt=">`},
+		{`{"x":"https://a1.blob.core.windows.net/a?sig=SECRET&jwt=SECRET;token=SECRET"}`, `{"x":"https://a1.blob.core.windows.net/a?sig=&jwt="}`},
+		{`{"x":"https://example.com/?to=` + raw + `token=SECRET","y":"token=mine"}`, `{"x":"https://example.com/?to=` + raw + `token=","y":"token=mine"}`},
+		{raw + "token=SECRET", raw + "token="},
+		{`{"x":"` + raw + `token=SECRET&to=https://example.com/"}`, `{"x":"` + raw + `token=&to=https://example.com/"}`},
+		{`{"x":"https://codeload.github.com?token=mine","y":"https://raw.githubusercontent.com.example.com/a?token=mine","z":"https://githubusercontent.com/a?token=mine"}`, `{"x":"https://codeload.github.com?token=mine","y":"https://raw.githubusercontent.com.example.com/a?token=mine","z":"https://githubusercontent.com/a?token=mine"}`},
+		{`{"x":"` + raw + `my_token=mine&a=b=c"}`, `{"x":"` + raw + `my_token=mine&a=b=c"}`},
 		{`func f() { get("https://example.com/?token=mine") }`, `func f() { get("https://example.com/?token=mine") }`},
 		{"", ""},
 	} {

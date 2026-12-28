@@ -16,6 +16,8 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/vektah/gqlparser/v2/ast"
+
 	"github.com/Leynere/keyless-agent-vm/internal/proxy"
 )
 
@@ -200,14 +202,106 @@ func (g *rules) judgeAPI(r *http.Request, body []byte) (string, error) {
 	return "", nil
 }
 
+func (g *rules) lastAPI(r *http.Request, asks string) error {
+	if what, _, _ := writeOf(r); what == graph && strings.HasPrefix(asks, string(ast.Query)) {
+		return nil
+	}
+	return g.stillNow(r.Context())
+}
+
 const maxHeld = 8 << 20 // bytes of an answer that is read whole
 
-// logins to a private repo that GitHub's API gives with what it says of it: anybody can clone or download with them, for a
-// while. Those of a link are at any of the hosts where GitHub keeps files.
-var (
-	cloneToken = regexp.MustCompile(`("temp_clone_token"\s*:\s*")[^"]*`)
-	linkToken  = regexp.MustCompile(`(https://(?:codeload\.github\.com|[\w.-]+\.githubusercontent\.com|[\w.-]+\.blob\.core\.windows\.net)/[^"\s<>]*?(?:[?&;]|\\u0026)(?:token|jwt|sig)=)[^"&\s<>\\]+`)
+const (
+	cloneField = `"temp_clone_token"`
+	scheme     = "https://"
 )
+
+// withoutCloneTokens takes out the login that GitHub's API gives with what it says of a private repo: anybody can clone with
+// it, for a while. What a sandbox pushed can be in the answer, so each byte is read once or twice, whatever it holds. The same
+// goes for withoutLinkTokens.
+func withoutCloneTokens(b []byte) []byte {
+	clean := make([]byte, 0, len(b))
+	for {
+		before, after, found := bytes.Cut(b, []byte(cloneField))
+		clean = append(clean, before...)
+		if !found {
+			return clean
+		}
+		clean, b = append(clean, cloneField[:len(cloneField)-1]...), b[len(before)+len(cloneField)-1:] // its last quote can open the next one
+		value, is := bytes.CutPrefix(bytes.TrimLeft(after, " \t\r\n\f"), []byte(":"))
+		if !is {
+			continue
+		}
+		if value, is = bytes.CutPrefix(bytes.TrimLeft(value, " \t\r\n\f"), []byte(`"`)); !is {
+			continue
+		}
+		clean = append(clean, b[:len(b)-len(value)]...)
+		end := bytes.IndexByte(value, '"')
+		if end < 0 {
+			return clean
+		}
+		b = value[end:]
+	}
+}
+
+// withoutLinkTokens takes out the logins of the links to GitHub's files, which are the same for a download.
+func withoutLinkTokens(b []byte) []byte {
+	clean := make([]byte, 0, len(b))
+	for {
+		at := bytes.Index(b, []byte(scheme))
+		if at < 0 {
+			return append(clean, b...)
+		}
+		clean, b = append(clean, b[:at]...), b[at:]
+		end := bytes.IndexAny(b, "\"<> \t\r\n\f")
+		if end < 0 {
+			end = len(b)
+		}
+		link := b[:end]
+		b = b[end:]
+		for len(link) > 0 { // one link can hold another one
+			next := bytes.Index(link[len(scheme):], []byte(scheme))
+			if ofFiles(link[len(scheme):]) || next < 0 {
+				break
+			}
+			next += len(scheme)
+			clean, link = append(clean, link[:next]...), link[next:]
+		}
+		if !ofFiles(link[len(scheme):]) {
+			clean = append(clean, link...)
+			continue
+		}
+		for {
+			is := bytes.IndexByte(link, '=')
+			if is < 0 {
+				clean = append(clean, link...)
+				break
+			}
+			login := linkLogin.Match(link[max(0, is-len(`\u0026token`)):is])
+			clean, link = append(clean, link[:is+1]...), link[is+1:]
+			if login {
+				value := bytes.IndexAny(link, "&\\")
+				if value < 0 {
+					value = len(link)
+				}
+				link = link[value:]
+			}
+		}
+	}
+}
+
+var linkLogin = regexp.MustCompile(`([?&;]|\\u0026)(token|jwt|sig)$`)
+
+// ofFiles says whether a link, without its scheme, is to one of the hosts where GitHub keeps files.
+func ofFiles(link []byte) bool {
+	host := link[:min(len(link), 254)] // no name is longer
+	end := bytes.IndexByte(host, '/')
+	if end < 0 {
+		return false
+	}
+	host = host[:end]
+	return string(host) == "codeload.github.com" || bytes.HasSuffix(host, []byte(".githubusercontent.com")) || bytes.HasSuffix(host, []byte(".blob.core.windows.net"))
+}
 
 // withoutTokens takes them out of an answer, whatever its type: the sandbox chooses it. The link to a file of a release is
 // kept whole, since it is how one is downloaded.
@@ -241,7 +335,7 @@ func (g *rules) withoutTokens(a *http.Response) error {
 		free()
 		return fmt.Errorf("this answer of GitHub's is over %d MB, so it cannot be read before the sandbox gets it: use git, or ask for less", maxHeld>>20)
 	}
-	clean := linkToken.ReplaceAll(cloneToken.ReplaceAll(body, []byte("$1")), []byte("$1"))
+	clean := withoutLinkTokens(withoutCloneTokens(body))
 	a.Body = &freed{bytes.NewReader(clean), free}
 	if len(body) > 0 { // that of HEAD is the length of another one
 		a.ContentLength, a.TransferEncoding = int64(len(clean)), nil

@@ -115,7 +115,7 @@ Said plainly, so that nobody counts on it.
 | N3 | What the bot pushes to a public repo or to its fork is public at once, before any review |
 | N4 | Data let out through a write identity, wherever what it writes can be read from outside or runs code with open internet |
 | N5 | A branch the bot pushed can be read by any sandbox that lists that repo, until it is purged. Its commits can still be read after that, by who knows their hash |
-| N6 | A private repo's `main` on GitHub Free, which has no rules there: the CLI accepts only those of an organization where the bot can only read, from a fork (D16, not tried from a sandbox yet): `main` then rests on that role, checked again when the sandbox uses GitHub an hour or more after the last check, and on workflows from forks getting no write token. The CLI cannot see how these workflows are set: an owner checks it |
+| N6 | A private repo's `main` on GitHub Free, which has no rules there: the CLI accepts only those of an organization where the bot can only read, from a fork (D16, not tried from a sandbox yet): `main` then rests on that role, checked again before each write and when the sandbox uses GitHub an hour or more after the last check, and on workflows from forks getting no write token. The CLI cannot see how these workflows are set: an owner checks it |
 | N7 | Without the `workflow` scope, local actions and the scripts that workflows call can still be changed. So no secret is within reach of a pull request, and where the bot is a collaborator, its runs are a way out |
 
 **Ways out of the restricted network**

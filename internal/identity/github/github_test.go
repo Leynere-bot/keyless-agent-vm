@@ -91,6 +91,9 @@ func ask(t testing.TB, rules map[string]*proxy.Rule, method, to, body string, he
 		return r, "", nil
 	}
 	asks, err := rule.Body(r, []byte(body))
+	if err == nil {
+		err = rule.Last(r, asks)
+	}
 	return r, asks, err
 }
 
