@@ -115,20 +115,20 @@ Said plainly, so that nobody counts on it.
 | N3 | What the bot pushes to a public repo or to its fork is public at once, before any review |
 | N4 | Data let out through a write identity, wherever what it writes can be read from outside or runs code with open internet |
 | N5 | A branch the bot pushed can be read by any sandbox that lists that repo, until it is purged. Its commits can still be read after that, by who knows their hash |
-| N6 | A private repo's `main` on GitHub Free, which has no rules there: the CLI refuses private repos today. M9 adds those of an organization where the bot can only read, from a fork (D16): `main` then rests on that role, and on workflows from forks getting no write token. The CLI cannot see how these workflows are set: an owner checks it |
+| N6 | A private repo's `main` on GitHub Free, which has no rules there: the CLI accepts only those of an organization where the bot can only read, from a fork (D16, not tried from a sandbox yet): `main` then rests on that role, checked again when the sandbox uses GitHub an hour or more after the last check, and on workflows from forks getting no write token. The CLI cannot see how these workflows are set: an owner checks it |
 | N7 | Without the `workflow` scope, local actions and the scripts that workflows call can still be changed. So no secret is within reach of a pull request, and where the bot is a collaborator, its runs are a way out |
 
 **Ways out of the restricted network**
 
 | # | What remains |
 |---|---|
-| N8 | Data leaked on purpose, encoded so that the check misses it: slowly through reads, or through any write; freely with `network.mode: open`. The log shows hosts and lengths, not the data |
+| N8 | Data leaked on purpose, encoded so that the check misses it: slowly through reads, or through any write; freely with `network.mode: open`. A sandbox for private repos reads only the hosts of its config, and a host that fetches what it is asked for, such as a module proxy, is a way out there too. The log shows hosts and lengths, not the data |
 | N9 | An API that acts on a GET, with an attacker's login in the URL or a header |
 | N10 | A `network.write` host marked `any: true` |
 | N11 | Uploads the proxy cannot read, where the config lets them through (`network.unreadable: allow`). Without it, still a binary file under 4 KB sent in base64, unless it is a common archive: keys, signatures and icons look the same. Also a larger one cut in lines unlike those of PEM and MIME: a list of names looks the same. In a `git push`, also a value cut between a folder's name and the names in it |
 | N12 | What the agents send to their providers: the conversation, so what they read, unchecked |
 | N13 | Claude Code's telemetry and error reporting, left on because remote control needs them: the proxy passes only the feature flags, to Anthropic's own host, and refuses the uploads (F2) |
-| N14 | What Claude runs on Anthropic's servers, such as web search, and the images and documents that a question gives by their address: it reaches the internet whatever the sandbox's network (F2). The proxy's log says that it was asked for |
+| N14 | What Claude runs on Anthropic's servers, such as web search, and the images and documents that a question gives by their address: it reaches the internet whatever the sandbox's network (F2). The proxy's log says that it was asked for. In a sandbox for private repos, the proxy refuses it |
 
 **The Claude account**
 

@@ -13,6 +13,7 @@ import (
 	"net/http/httputil"
 	"net/netip"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -53,7 +54,9 @@ type Config struct {
 	// Unreadable lets through the uploads that cannot be checked against the forbidden values (network.unreadable: allow).
 	Unreadable bool
 	// Open lets the hosts without a rule through, whole and unread, on any port (network.mode: open).
-	Open    bool
+	Open bool
+	// Read are the only hosts without a rule that are read, or nil for any (network.read).
+	Read    []string
 	MaxBody int64 // bytes of a write, held whole while it is checked
 	Log     *slog.Logger
 	// Stopped starts the proxy closed, and OnStop is called when it closes: a forbidden value stops the sandbox until Resume,
@@ -292,6 +295,9 @@ func (b both) Value(key any) any {
 }
 
 var errBusy = errors.New("this sandbox has too many requests at one time: try again when some have ended")
+
+// ErrUnlisted refuses a host that network.read does not name.
+var ErrUnlisted = errors.New("this sandbox reads only the hosts that its config lists (network.read), and this is not one of them")
 
 var errStopped = errors.New("a forbidden value was found in a request of this sandbox: its traffic is stopped until its owner looks and resumes it")
 
@@ -608,6 +614,8 @@ func (p *Proxy) admit(w http.ResponseWriter, r *http.Request, rule *Rule, host s
 	switch {
 	case (rule == nil || rule.Plain) && port < 1024 && port != 80 && port != 443:
 		return none, "", errors.New("only the ports 80, 443 and from 1024 speak HTTP")
+	case rule == nil && p.Read != nil && !slices.Contains(p.Read, host):
+		return none, "", ErrUnlisted
 	case rule == nil:
 		return none, "", AdmitRead(r)
 	case !rule.Plain && (r.URL.Scheme != "https" || port != 443):

@@ -95,6 +95,29 @@ type orders struct {
 
 func ordersOf(c *config.Sandbox) orders { return orders{c.Agents, c.Network, c.Identities} }
 
+// Wanted is what the config of a sandbox asks of its GitHub identity.
+func Wanted(g *config.GitHub) github.Want {
+	return github.Want{Repos: g.Repos, Upstreams: g.Upstreams, Private: g.Private}
+}
+
+func (c orders) private() bool { return c.Identities.GitHub != nil && c.Identities.GitHub.Private }
+
+// reads are the only hosts without a rule that are read, or nil for any: those of the config, and where its agent and gh are
+// installed from.
+func (c orders) reads() []string {
+	if c.Network.Read == nil {
+		return nil
+	}
+	all := slices.Clone(c.Network.Read)
+	if c.Agents.ClaudeCode != nil {
+		all = append(all, claudecode.Downloads)
+	}
+	if c.Identities.GitHub != nil {
+		all = append(all, github.Downloads)
+	}
+	return all
+}
+
 // rules are those of the config's hosts. An entry of network.write cannot loosen those of an identity or an agent.
 func rules(c orders, claude *claudecode.Login, hub *github.Access) (map[string]*proxy.Rule, error) {
 	all := map[string]*proxy.Rule{}
@@ -128,7 +151,7 @@ func Check(c *config.Sandbox) error {
 	}
 	var hub *github.Access
 	if g := c.Identities.GitHub; g != nil {
-		hub = github.Planned(g.Repos, g.Upstreams)
+		hub = github.Planned(Wanted(g))
 	}
 	_, err := rules(ordersOf(c), claude, hub)
 	return err
@@ -179,6 +202,7 @@ func (s *Server) Serve(ctx context.Context, ready func() error) error {
 		if claude, err = claudecode.New(vault.Store{Vault: v, Secret: claudeSecret}, &http.Client{}); err != nil {
 			return err
 		}
+		claude.Closed = c.private()
 	}
 	var hub *github.Access
 	if g := c.Identities.GitHub; g != nil {
@@ -186,11 +210,14 @@ func (s *Server) Serve(ctx context.Context, ready func() error) error {
 		if err != nil {
 			return err
 		}
-		hub = held.Access(Branches(s.VM), g.Repos, g.Upstreams)
+		hub = held.Access(Branches(s.VM), Wanted(g))
 	}
 	all, err := rules(c, claude, hub)
 	if err != nil {
 		return err
+	}
+	if claude != nil {
+		claude.Reads = slices.Concat(c.reads(), slices.Collect(maps.Keys(all)))
 	}
 	side := &side{find: s.Public, nics: s.nics, tick: cmp.Or(s.tick, 10*time.Second), age: cmp.Or(s.age, 5*time.Minute)}
 	if side.nics == nil {
@@ -281,7 +308,7 @@ func finish(ctx context.Context, p io.Closer, agent signer, h *http.Server) erro
 func settings(c orders, list *values.List, side *side, all map[string]*proxy.Rule, kept *state, log *slog.Logger) proxy.Config {
 	return proxy.Config{
 		Side: side.now, Resolver: net.DefaultResolver, Rules: all, Values: list,
-		Unreadable: c.Network.Unreadable == "allow", Open: c.Network.Mode == "open", MaxBody: maxBody, Log: log,
+		Unreadable: c.Network.Unreadable == "allow", Open: c.Network.Mode == "open", Read: c.reads(), MaxBody: maxBody, Log: log,
 		Stopped: !kept.read().Open,
 		OnStop: func(f *values.Found) {
 			if err := kept.write(note{Line: f.Line, Where: f.Where}); err != nil {

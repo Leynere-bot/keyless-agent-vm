@@ -65,7 +65,7 @@ func bot() *hub {
 
 func check(t *testing.T, h *hub, token string) (*Identity, error) {
 	t.Helper()
-	return Check(t.Context(), &http.Client{Transport: h}, token, []string{"owner/other"}, []string{"Owner/Project"})
+	return Check(t.Context(), &http.Client{Transport: h}, token, Want{Repos: []string{"owner/other"}, Upstreams: []string{"Owner/Project"}})
 }
 
 func TestCheck(t *testing.T) {
@@ -79,7 +79,7 @@ func TestCheck(t *testing.T) {
 	if !i.Expires.Equal(time.Date(2027, 1, 2, 15, 43, 53, 0, time.UTC)) {
 		t.Error(i.Expires)
 	}
-	if _, err := i.Access("bot/dev-a1/", []string{"owner/other"}, nil).Rules(); err != nil {
+	if _, err := i.Access("bot/dev-a1/", Want{Repos: []string{"owner/other"}}).Rules(); err != nil {
 		t.Error(err)
 	}
 
@@ -210,7 +210,7 @@ func TestReadToken(t *testing.T) {
 // Of several tokens, the proxy adds the one in use.
 func TestInUse(t *testing.T) {
 	i := &Identity{Tokens: []string{"old", "new", "wide"}, InUse: "new", Bot: "the-bot", Upstreams: []Repo{{"owner/project", "R_up"}}, Forks: []Repo{{"the-bot/project", "R_fork"}}}
-	rules, err := i.Access("bot/dev-a1/", nil, []string{"owner/project"}).Rules()
+	rules, err := i.Access("bot/dev-a1/", Want{Upstreams: []string{"owner/project"}}).Rules()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -221,7 +221,7 @@ func TestInUse(t *testing.T) {
 
 // With no token in use, GitHub is read as anybody can, and nothing is written.
 func TestNoToken(t *testing.T) {
-	rules, err := (&Identity{Tokens: []string{works}, Bot: "the-bot", Forks: []Repo{{"the-bot/project", "R_fork"}}}).Access("bot/dev-a1/", nil, []string{"owner/project"}).Rules()
+	rules, err := (&Identity{Tokens: []string{works}, Bot: "the-bot", Forks: []Repo{{"the-bot/project", "R_fork"}}}).Access("bot/dev-a1/", Want{Upstreams: []string{"owner/project"}}).Rules()
 	if err != nil {
 		t.Fatal(err)
 	}

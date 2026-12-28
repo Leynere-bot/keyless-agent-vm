@@ -133,6 +133,11 @@ func (l *Login) admitAPI(r *http.Request) error {
 	if err != nil {
 		return errors.New("the query of this call cannot be read")
 	}
+	if l.Closed && path == domainPath {
+		if asked, err := url.ParseQuery(r.URL.RawQuery); err != nil || len(asked) != 1 || len(asked["domain"]) != 1 || !slices.Contains(l.Reads, asked.Get("domain")) {
+			return proxy.ErrUnlisted
+		}
+	}
 	rest := []string{query} // the path and the body are not the only places for an id
 	for _, all := range r.Header {
 		rest = append(rest, all...)
@@ -187,7 +192,7 @@ func (l *Login) judgeAPI(r *http.Request, body []byte) (string, error) {
 	}
 	switch d.body {
 	case question:
-		return judgeQuestion(body)
+		return judgeQuestion(body, l.Closed)
 	case own, created, moved:
 		return "", l.judgeOwn(body, d.body)
 	}
@@ -195,8 +200,9 @@ func (l *Login) judgeAPI(r *http.Request, body []byte) (string, error) {
 }
 
 // judgeQuestion refuses the one part of a question that would open another way out with the account's name on it: MCP servers
-// that Anthropic calls. It names the tools that Anthropic runs, for the log, and says when it is given an address to read.
-func judgeQuestion(body []byte) (string, error) {
+// that Anthropic calls. It names the tools that Anthropic runs, for the log, and says when it is given an address to read. In a
+// closed sandbox, it refuses both, but for the tools known to stay with Anthropic.
+func judgeQuestion(body []byte, closed bool) (string, error) {
 	all, err := object(body)
 	if err != nil {
 		return "", err
@@ -212,8 +218,9 @@ func judgeQuestion(body []byte) (string, error) {
 	if v := all["tools"]; len(v) > 0 && json.Unmarshal(v, &offered) != nil {
 		return "", errors.New("the tools of this question cannot be read")
 	}
-	used := map[string]bool{}
+	used, out := map[string]bool{}, false
 	for _, tool := range offered {
+		out = out || tool.Type != "" && tool.Type != "custom" && !slices.ContainsFunc(staying, func(start string) bool { return strings.HasPrefix(tool.Type, start) })
 		for _, name := range tools {
 			if strings.HasPrefix(tool.Type, name) {
 				used[name] = true
@@ -221,17 +228,8 @@ func judgeQuestion(body []byte) (string, error) {
 		}
 	}
 	reads := false
-	for _, said := range []jsontext.Value{all["messages"], all["system"]} {
-		if len(said) == 0 {
-			continue
-		}
-		err := each(said, func(name, value string) error { // of an image or a document, wherever it is
-			reads = reads || name == "type" && value == "url"
-			return nil
-		})
-		if err != nil {
-			return "", err
-		}
+	for _, part := range []jsontext.Value{all["messages"], all["system"]} {
+		reads = reads || addressed(part)
 	}
 	var asks []string
 	if len(used) > 0 {
@@ -240,7 +238,55 @@ func judgeQuestion(body []byte) (string, error) {
 	if reads {
 		asks = append(asks, "an address for Anthropic to read")
 	}
-	return strings.Join(asks, "; "), nil
+	said := strings.Join(asks, "; ")
+	switch {
+	case closed && out:
+		return said, errors.New("this sandbox works on private repos, so no tool of Anthropic's that can reach the internet passes, such as web search, nor one that this version does not know")
+	case closed && reads:
+		return said, errors.New("this sandbox works on private repos, so no question gives Anthropic an address to read: send the image or the document itself")
+	}
+	return said, nil
+}
+
+// addressed says whether a part of a conversation gives an image or a document by its address, wherever it is. What a tool was
+// called with is only data, and can look the same. It reads the part once, and copies none of its levels: a sandbox chooses how
+// deep it is.
+func addressed(part jsontext.Value) bool {
+	type level struct {
+		name  string // the last one read, in an object
+		tool  bool   // a tool was called: its input is data
+		input bool   // its input gives an address, which counts or not once its type is known: that can come after
+		gives bool   // the rest of it does
+	}
+	from := jsontext.NewDecoder(bytes.NewReader(part))
+	levels := []level{{}} // the first one is around the part
+	for {
+		token, err := from.ReadToken()
+		if err != nil {
+			return !errors.Is(err, io.EOF) || levels[0].gives
+		}
+		depth := len(levels) - 1
+		in := &levels[depth]
+		switch token.Kind() {
+		case '{', '[':
+			levels = append(levels, level{})
+		case '}', ']':
+			around := &levels[depth-1]
+			if found := in.gives || in.input && !in.tool; around.name == "input" {
+				around.input = around.input || found
+			} else {
+				around.gives = around.gives || found
+			}
+			levels = levels[:depth]
+		case '"':
+			if kind, count := from.StackIndex(depth); kind == '{' && count%2 == 1 {
+				in.name = token.String()
+			} else if in.name == "type" {
+				kind := token.String()
+				in.tool, in.gives = kind == "tool_use", in.gives || kind == "url"
+			}
+		}
+	}
 }
 
 // id finds an environment or a session in a text, by the look of Anthropic's: a branch can be named env_setup.

@@ -1,14 +1,20 @@
 package github
 
 import (
+	"bytes"
 	"encoding/json/jsontext"
 	"encoding/json/v2"
 	"errors"
 	"fmt"
+	"io"
 	"mime"
 	"net/http"
+	"net/url"
+	"regexp"
 	"slices"
+	"strconv"
 	"strings"
+	"sync"
 
 	"github.com/Leynere/keyless-agent-vm/internal/proxy"
 )
@@ -60,11 +66,24 @@ func writeOf(r *http.Request) (w write, repo, id string) {
 }
 
 func (g *rules) admitAPI(r *http.Request) error {
+	if err := g.still(r.Context()); err != nil {
+		return err
+	}
+	if g.Private { // or its answer could not be read, or only from the middle of a login
+		r.Header.Set("Accept-Encoding", "identity")
+		r.Header.Del("Range")
+	}
 	proxy.KeepHeaders(r, func(name string) bool { return slices.Contains(passed, name) })
 	r.URL.RawQuery = withoutLogin(r.URL.RawQuery)
 	if r.Method == http.MethodGet || r.Method == http.MethodHead {
 		if err := proxy.AdmitRead(r); err != nil {
 			return err
+		}
+		if g.Private && !g.within(segments(r.URL)) {
+			return errElsewhere
+		}
+		if kind := strings.ToLower(strings.Join(r.Header["Accept"], ",")); g.Private && (strings.Contains(kind, "html") || strings.Contains(kind, "full")) {
+			return errors.New("this sandbox works on private repos, so GitHub's API does not answer in HTML: its links can hold logins")
 		}
 		if g.tied(r) {
 			g.signAPI(r)
@@ -100,23 +119,28 @@ func (g *rules) admitAPI(r *http.Request) error {
 	return nil
 }
 
-// tied says whether a read gets the token: on a repo of the sandbox, where it tells nothing of other repos, and for the
-// releases of a public repo, which tools look up. Any other read leaves without it, so only what is public answers.
-func (g *rules) tied(r *http.Request) bool {
-	s := segments(r.URL)
+// within says whether a path is one of a repo of the sandbox, or tells of its account only.
+func (g *rules) within(s []string) bool {
 	switch {
 	case s == nil:
 		return false
 	case len(s) == 0, len(s) == 1 && (s[0] == "user" || s[0] == "rate_limit"):
 		return true
-	case len(s) < 3 || s[0] != "repos":
-		return false
 	}
-	repo := s[1] + "/" + s[2]
-	if g.listed(repo) {
+	return len(s) > 2 && s[0] == "repos" && g.listed(s[1]+"/"+s[2])
+}
+
+// tied says whether a read gets the token: on a repo of the sandbox, where it tells nothing of other repos, and for the
+// releases of a public repo, which tools look up. Any other read leaves without it, so only what is public answers.
+func (g *rules) tied(r *http.Request) bool {
+	s := segments(r.URL)
+	if g.within(s) {
 		return true
 	}
-	rest := s[3:]
+	if len(s) < 3 || s[0] != "repos" {
+		return false
+	}
+	repo, rest := s[1]+"/"+s[2], s[3:]
 	releases := len(rest) > 0 && (rest[0] == "releases" || rest[0] == "tags") ||
 		len(rest) > 2 && rest[0] == "git" && slices.Contains([]string{"ref", "refs", "matching-refs"}, rest[1]) && rest[2] == "tags"
 	if !releases || !repoName.MatchString(repo) {
@@ -174,6 +198,67 @@ func (g *rules) judgeAPI(r *http.Request, body []byte) (string, error) {
 		return "", errWrite
 	}
 	return "", nil
+}
+
+const maxHeld = 8 << 20 // bytes of an answer that is read whole
+
+// logins to a private repo that GitHub's API gives with what it says of it: anybody can clone or download with them, for a
+// while. Those of a link are at any of the hosts where GitHub keeps files.
+var (
+	cloneToken = regexp.MustCompile(`("temp_clone_token"\s*:\s*")[^"]*`)
+	linkToken  = regexp.MustCompile(`(https://(?:codeload\.github\.com|[\w.-]+\.githubusercontent\.com|[\w.-]+\.blob\.core\.windows\.net)/[^"\s<>]*?(?:[?&;]|\\u0026)(?:token|jwt|sig)=)[^"&\s<>\\]+`)
+)
+
+// withoutTokens takes them out of an answer, whatever its type: the sandbox chooses it. The link to a file of a release is
+// kept whole, since it is how one is downloaded.
+func (g *rules) withoutTokens(a *http.Response) error {
+	if to := a.Header.Get("Location"); to != "" {
+		u, err := url.Parse(to)
+		if err != nil {
+			return errors.New("GitHub sends this request to an address that cannot be read")
+		}
+		if !slices.Contains([]string{"", apiHost, webHost, Downloads}, u.Host) {
+			u.RawQuery = ""
+			a.Header.Set("Location", u.String())
+		}
+	}
+	if a.Header.Get("Content-Encoding") != "" {
+		return errors.New("this answer of GitHub's is compressed, so it cannot be read before the sandbox gets it")
+	}
+	select { // they stay in my machine's memory as long as the sandbox takes to read them
+	case g.held <- struct{}{}:
+	case <-a.Request.Context().Done():
+		return a.Request.Context().Err()
+	}
+	free := sync.OnceFunc(func() { <-g.held })
+	body, err := io.ReadAll(io.LimitReader(a.Body, maxHeld+1))
+	_ = a.Body.Close()
+	switch {
+	case err != nil:
+		free()
+		return errors.New("this answer of GitHub's was cut")
+	case len(body) > maxHeld:
+		free()
+		return fmt.Errorf("this answer of GitHub's is over %d MB, so it cannot be read before the sandbox gets it: use git, or ask for less", maxHeld>>20)
+	}
+	clean := linkToken.ReplaceAll(cloneToken.ReplaceAll(body, []byte("$1")), []byte("$1"))
+	a.Body = &freed{bytes.NewReader(clean), free}
+	if len(body) > 0 { // that of HEAD is the length of another one
+		a.ContentLength, a.TransferEncoding = int64(len(clean)), nil
+		a.Header.Set("Content-Length", strconv.Itoa(len(clean)))
+	}
+	return nil
+}
+
+// freed gives its place back once it is closed, which the proxy always does.
+type freed struct {
+	io.Reader
+	free func()
+}
+
+func (f *freed) Close() error {
+	f.free()
+	return nil
 }
 
 // refusalAPI says why in GitHub's own words, which gh shows.

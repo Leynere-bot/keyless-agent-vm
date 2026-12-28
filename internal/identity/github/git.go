@@ -34,11 +34,16 @@ func gitPath(r *http.Request) (repo, asked string) {
 }
 
 func (g *rules) admitGit(r *http.Request) error {
+	if err := g.still(r.Context()); err != nil {
+		return err
+	}
 	proxy.KeepHeaders(r, func(string) bool { return false })
 	r.URL.RawQuery = withoutLogin(r.URL.RawQuery)
 	repo, asked := gitPath(r)
 	kind, _, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
 	switch {
+	case g.Private && !g.listed(repo) && (!ghDownload.MatchString(r.URL.EscapedPath()) || r.URL.RawQuery != ""):
+		return errElsewhere
 	case r.Method == http.MethodGet || r.Method == http.MethodHead:
 		if err := proxy.AdmitRead(r); err != nil {
 			return err

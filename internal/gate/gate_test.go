@@ -19,6 +19,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"runtime"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -756,6 +757,9 @@ func TestSettings(t *testing.T) {
 		{config.Network{}, false, false},
 	} {
 		got := settings(orders{Network: c.network}, nil, s, all, kept, slog.New(slog.DiscardHandler))
+		if got.Read != nil {
+			t.Errorf("%+v: reads only %q", c.network, got.Read)
+		}
 		if got.Unreadable != c.unreadable || got.Open != c.open || !got.Stopped || got.Rules["a.example"] == nil || got.Side().Refused(mine) == nil {
 			t.Errorf("%+v: %+v", c.network, got)
 		}
@@ -1039,6 +1043,62 @@ func TestGitHub(t *testing.T) {
 	}
 	if err := g.Make(vm, "test"); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// The list of reads and the closed questions go through the vault to the process, and a config without them stays as it was.
+func TestPrivate(t *testing.T) {
+	g, ctx := made(t), t.Context()
+	private := *dev
+	private.Agents.ClaudeCode = &config.ClaudeCode{}
+	private.Network.Read = []string{"listed.invalid"}
+	private.Identities.GitHub = &config.GitHub{Upstreams: []string{"org/project"}, Private: true}
+	public := private
+	public.Network.Read, public.Identities.GitHub = nil, &config.GitHub{Upstreams: []string{"org/project"}}
+	none := private
+	none.Network.Read = []string{}
+	const search = `{"tools":[{"type":"web_search_20260318"}],"mcp_servers":[]}`
+	for _, c := range []struct {
+		name        string
+		config      *config.Sandbox
+		listed, any string // what a read says
+		private     bool
+	}{
+		{"private", &private, "502", "403", true}, {"again, for destroy", nil, "502", "403", true}, {"nothing listed", &none, "403", "403", true}, {"public", &public, "502", "502", false},
+	} {
+		if err := g.Start(ctx, vm, c.config); err != nil {
+			t.Fatal(err)
+		}
+		get := sending(inside(t, g, ""))
+		for host, want := range map[string]string{"http://listed.invalid/": c.listed, "http://nowhere.invalid/": c.any} {
+			if err := get(host, ""); err == nil || !strings.HasPrefix(err.Error(), want) {
+				t.Errorf("%s: %s: %v", c.name, host, err)
+			}
+		}
+		r, err := http.NewRequest(http.MethodPost, "https://api.anthropic.com/v1/messages", strings.NewReader(map[bool]string{true: search, false: `{"mcp_servers":[{"url":"x"}]}`}[c.private]))
+		if err != nil {
+			t.Fatal(err)
+		}
+		a, err := inside(t, g, "").Do(r)
+		if err != nil {
+			t.Fatal(err)
+		}
+		text, _ := io.ReadAll(a.Body)
+		_ = a.Body.Close()
+		if a.StatusCode != 403 || strings.Contains(string(text), "private repos") != c.private {
+			t.Errorf("%s: a question: %d %s", c.name, a.StatusCode, text)
+		}
+		// What is asked before a page is read. This sandbox has no Claude login, so each is refused here: none goes out.
+		for host, read := range map[string]bool{"listed.invalid": c.name != "nothing listed", "github.com": true, claudecode.Downloads: true, "nowhere.invalid": !c.private} {
+			err := get("https://api.anthropic.com/api/web/domain_info?domain="+host, "Authorization: Bearer x")
+			if err == nil || !strings.HasPrefix(err.Error(), "403") || strings.Contains(err.Error(), "not one of them") == read {
+				t.Errorf("%s: about %s: %v", c.name, host, err)
+			}
+		}
+	}
+	o := ordersOf(&private)
+	if got := o.reads(); !slices.Equal(got, []string{"listed.invalid", claudecode.Downloads, github.Downloads}) {
+		t.Error(got)
 	}
 }
 

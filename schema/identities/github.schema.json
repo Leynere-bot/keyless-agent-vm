@@ -11,8 +11,13 @@
       "$ref": "#/$defs/repos"
     },
     "upstreams": {
-      "description": "Public repos it works on from its own fork, with no role there.",
+      "description": "Repos it works on from its own fork: public ones, with no role there, or private ones with private: true.",
       "$ref": "#/$defs/repos"
+    },
+    "private": {
+      "description": "true when the upstreams are private repos, all of one organization, where the bot is an outside collaborator with the Read role. The network is then closed but for network.read.",
+      "type": "boolean",
+      "default": false
     }
   },
   "anyOf": [

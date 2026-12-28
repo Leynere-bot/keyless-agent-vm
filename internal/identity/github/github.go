@@ -26,6 +26,17 @@ const (
 	webHost = "github.com" // git's, and the site's
 )
 
+const (
+	// Downloads is where GitHub sends whoever downloads a release.
+	Downloads = "release-assets.githubusercontent.com"
+	// GhVersion is the one of gh that a sandbox gets.
+	GhVersion = "2.108.0"
+)
+
+// ghDownload are the only files of a repo off the list that a sandbox with private code downloads: so many people do that their
+// counters tell nothing.
+var ghDownload = regexp.MustCompile(`^/cli/cli/releases/download/v` + regexp.QuoteMeta(GhVersion) + `/gh_` + regexp.QuoteMeta(GhVersion) + `_linux_(amd64|arm64)\.tar\.gz$`)
+
 // Repo is a repo as the API gives it.
 type Repo struct {
 	Name string // owner/name
@@ -41,6 +52,11 @@ type Access struct {
 	Upstreams []Repo
 	Forks     []Repo // the bot's, of the upstreams
 	Client    *http.Client
+	// Private says that the upstreams are. No other repo is then read, and no answer holds a login to one of them.
+	Private bool
+	// Again checks what the token opens once more while the sandbox runs, or is nil: an owner can raise the bot's role on a
+	// private repo, or make it public, without the bot accepting anything.
+	Again func(context.Context) error
 }
 
 var (
@@ -57,6 +73,47 @@ type rules struct {
 
 	mu    sync.Mutex
 	known map[string]bool // what GitHub answered yes to: an author, which does not change, and a repo that is public
+
+	held chan struct{} // the answers read whole at one time
+
+	turn    chan struct{} // held by the one request that has Again asked
+	asked   time.Time     // when it last was
+	changed bool          // it failed then
+	now     func() time.Time
+}
+
+const (
+	fresh = time.Hour   // how long what Again said holds
+	retry = time.Minute // the same, when it failed
+)
+
+// still refuses every request once the token opens something else than it did. It is asked when a request comes, not by a
+// clock of its own: a machine that slept looks before it lets one through.
+func (g *rules) still(ctx context.Context) error {
+	if g.Again == nil {
+		return nil
+	}
+	select {
+	case g.turn <- struct{}{}:
+		defer func() { <-g.turn }()
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+	holds := fresh
+	if g.changed {
+		holds = retry
+	}
+	now := g.now().Round(0) // by the clock on the wall, since the other one can stop with the machine
+	if age := now.Sub(g.asked); age < 0 || age >= holds {
+		once, end := context.WithTimeout(context.WithoutCancel(ctx), time.Minute) // its answer is for the others too
+		defer end()
+		g.changed = g.Again(once) != nil
+		g.asked = now
+	}
+	if g.changed { // not why: it can name a repo that this sandbox is not to know of
+		return errors.New("GitHub is closed to this sandbox: what its account may do there has changed, or GitHub did not say. Its owner sees why with start")
+	}
+	return nil
 }
 
 // Rules gives the proxy its rules for GitHub's hosts. They name no service: what is written there can become public, so no
@@ -88,12 +145,20 @@ func (a Access) Rules() (map[string]*proxy.Rule, error) {
 	if client.Timeout == 0 {
 		client.Timeout = 30 * time.Second
 	}
-	g := &rules{Access: a, client: &client, known: map[string]bool{}}
-	return map[string]*proxy.Rule{
+	g := &rules{Access: a, client: &client, known: map[string]bool{}, held: make(chan struct{}, 16), turn: make(chan struct{}, 1), now: time.Now}
+	all := map[string]*proxy.Rule{
 		apiHost: {Admit: g.admitAPI, Body: g.judgeAPI, Refusal: refusalAPI, LogPath: true},
 		webHost: {Admit: g.admitGit, Body: g.judgePush, Parts: unpack, Answer: answerPush, Refusal: refusalGit, LogPath: true},
-	}, nil
+	}
+	if a.Private {
+		all[apiHost].Answer = g.withoutTokens
+	}
+	return all, nil
 }
+
+// errElsewhere closes a way out: GitHub counts the clones of a repo for its owner, and its downloads for everybody.
+var errElsewhere = errors.New("this sandbox works on private repos, so it reads only the repos that its config lists on GitHub: for a tool's, ask its owner to add it to identities.github.repos. " +
+	"For the next page of a list, ask for repos/<owner>/<repo>/…?page=2")
 
 func (g *rules) listed(name string) bool {
 	return slices.ContainsFunc(g.Repos, func(one string) bool { return strings.EqualFold(one, name) })

@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/http/httptrace"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -537,6 +538,76 @@ func TestOneDeviceAtATime(t *testing.T) {
 	passed(t, "once the first one failed", b.send("POST", api+devices, "{}", b.mine()...))
 	if b.login.held.Device.Real != realDev {
 		t.Error("the device is not kept")
+	}
+}
+
+// In a sandbox for private repos, a question has nothing read or sent on the internet from Anthropic's side.
+func TestClosed(t *testing.T) {
+	b := newBox(t)
+	b.login.Closed, b.login.Reads = true, []string{"example.com"}
+	for to, pass := range map[string]bool{"?domain=example.com": true, "?domain=code.attacker.example": false, "": false, "?domain=example.com&domain=attacker.example": false, "?domain=example.com&x=attacker.example": false} {
+		if r := b.send("GET", api+"/api/web/domain_info"+to, "", b.mine()...); (r.refused == nil) != pass {
+			t.Errorf("%q: %v", to, r.refused)
+		}
+	}
+	const image = `{"messages":[{"role":"user","content":[{"type":"tool_result","content":[{"type":"image","source":{"type":"url","url":"https://example.com/?code"}}]}]}]}`
+	for _, path := range []string{"/v1/messages", "/v1/messages/count_tokens"} {
+		for _, kind := range []string{"web_search_20260318", "web_fetch_20260318", "code_execution_20260521", "mcp_toolset", "browser_toolset_20260801", "one_of_later_1", "Custom", "advisor"} {
+			refused(t, kind, b.send("POST", api+path, `{"tools":[{"name":"Bash"},{"type":"`+kind+`"}]}`, b.mine()...), "private repos")
+		}
+		refused(t, "a type that is no text", b.send("POST", api+path, `{"tools":[{"type":["web_search_1"]}]}`, b.mine()...), "cannot be read")
+		refused(t, "an image by its address", b.send("POST", api+path, image, b.mine()...), "an address to read")
+		passed(t, "a tool called with an address", b.send("POST", api+path, `{"messages":[{"role":"assistant","content":[{"type":"tool_use","name":"mcp__x","input":{"n":1e999,"type":"url","source":{"type":"url"}}}]}]}`, b.mine()...))
+		refused(t, "an image next to it", b.send("POST", api+path, `{"messages":[{"role":"user","content":[{"type":"tool_use","input":{},"x":{"type":"url"}}]}]}`, b.mine()...), "an address to read")
+		refused(t, "an input of something else", b.send("POST", api+path, `{"messages":[{"role":"user","content":[{"type":"document","input":{"type":"url"}}]}]}`, b.mine()...), "an address to read")
+		for name, c := range map[string]struct {
+			content string
+			reads   bool
+		}{
+			"a type that comes after the input": {`{"input":{"source":{"type":"url"}},"type":"tool_use"}`, false},
+			"an input that is a list":           {`{"input":[[{"type":"url"}]],"type":"tool_use"}`, false},
+			"an input, then another type":       {`{"input":{"source":{"type":"url"}},"type":"document"}`, true},
+			"an input with no type":             {`{"input":[{"type":"url"}]}`, true},
+			"an address after an input":         {`{"input":{"type":"url"},"x":{"type":"url"},"type":"tool_use"}`, true},
+			"an input in the input of a tool":   {`{"input":{"input":{"type":"url"},"type":"document"},"type":"tool_use"}`, false},
+			"a tool in another input":           {`{"input":[{"type":"tool_use","input":{"type":"url"}}],"type":"document"}`, false},
+			"the type last":                     {`{"url":"https://example.com","x":{"y":1},"type":"url"}`, true},
+			"a type written otherwise":          {`{"\u0074ype":"\u0075rl"}`, true},
+			"a text next to a type":             {`{"type":["url"],"x":"type","y":"url"}`, false},
+		} {
+			r := b.send("POST", api+path, `{"messages":[{"role":"user","content":[`+c.content+`]}]}`, b.mine()...)
+			if c.reads {
+				refused(t, name, r, "an address to read")
+			} else {
+				passed(t, name, r)
+			}
+		}
+		passed(t, "a question of Claude Code's", b.send("POST", api+path, `{"tools":[{"name":"Bash","input_schema":{"type":"object","properties":{"url":{"type":"url"}}}},{"type":"custom"},{"type":null},{"type":"advisor_20260301"},{"type":"tool_search_tool_regex_20251119"}],
+			"messages":[{"role":"user","content":[{"type":"image","source":{"type":"base64","data":"aGVsbG8="}},{"type":"text","text":"https://example.com"}]}]}`, b.mine()...))
+	}
+}
+
+// A question costs what its size does, however deep it is: a sandbox could otherwise take all the memory of my machine.
+func TestDeepQuestion(t *testing.T) {
+	const deep = 1000
+	long := `"` + strings.Repeat("a", 1<<20) + `"`
+	b := newBox(t)
+	for name, part := range map[string]string{
+		"lists":   strings.Repeat("[", deep) + long + strings.Repeat("]", deep),
+		"objects": strings.Repeat(`{"a":`, deep) + long + strings.Repeat("}", deep),
+		"inputs":  strings.Repeat(`{"input":`, deep) + long + strings.Repeat(`,"type":"tool_use"}`, deep),
+	} {
+		for _, in := range []string{"messages", "system"} {
+			body := `{"` + in + `":` + part + `}`
+			var before, after runtime.MemStats
+			runtime.ReadMemStats(&before)
+			r := b.send("POST", api+"/v1/messages", body, b.mine()...)
+			runtime.ReadMemStats(&after)
+			passed(t, name, r)
+			if took := (after.TotalAlloc - before.TotalAlloc) >> 20; took > 32 {
+				t.Errorf("%s in %s: %d MB for a body of %d MB", name, in, took, len(body)>>20)
+			}
+		}
 	}
 }
 

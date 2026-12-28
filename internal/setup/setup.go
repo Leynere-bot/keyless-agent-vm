@@ -3,6 +3,7 @@
 package setup
 
 import (
+	"cmp"
 	"context"
 	_ "embed" // the script
 	"errors"
@@ -144,7 +145,12 @@ func instructions(c *config.Sandbox, shared []byte, vm string, hub *github.Ident
 	if c.Network.Mode == "open" {
 		say("- The network is open: any site, any method. My own machine and my local network are refused.")
 	} else {
-		say("- You can read any public site. Writing (POST, PUT, uploads, WebSockets) is refused, except where this list allows it:")
+		if c.Network.Read == nil {
+			say("- You can read any public site.")
+		} else {
+			say("- You can read only these sites, and those of the list after them: %s.", cmp.Or(strings.Join(c.Network.Read, ", "), "none"))
+		}
+		say("- Writing (POST, PUT, uploads, WebSockets) is refused, except where this list allows it:")
 		for _, w := range c.Network.Write {
 			say("  - `%s`: %s", w.Host, map[bool]string{true: "any write", false: "`git fetch` only"}[w.Any])
 		}

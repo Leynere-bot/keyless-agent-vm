@@ -62,7 +62,7 @@ var calls = list([]entry{
 	{"POST", `/api/oauth/validate`, account, plain, unread},
 	{"GET", `/api/organization/claude_code_first_token_date`, account, plain, unread},
 	{"GET", `/api/organizations/[0-9a-f-]{36}/model_selector/cc`, account, plain, unread},
-	{"GET", `/api/web/domain_info`, account, plain, unread},
+	{"GET", domainPath, account, plain, unread},
 	{"POST", `/api/eval/` + flagsKey, account, plain, unread}, // feature flags: remote control does not start without them
 
 	{"POST", devices, account, gives, unread},
@@ -84,12 +84,13 @@ var calls = list([]entry{
 })
 
 const (
-	flagsKey = "sdk-zAZezfDKGoZuXXKe" // Claude Code's own, the same for everybody: with another one, data would go to another project
-	devices  = "/api/auth/trusted_devices"
-	bridge   = "/v1/environments/bridge"
-	sessions = "/v1/code/sessions"
-	env      = `(?P<env>env_\w+)`
-	ses      = `(?P<ses>(cse|session)_\w+)`
+	flagsKey   = "sdk-zAZezfDKGoZuXXKe" // Claude Code's own, the same for everybody: with another one, data would go to another project
+	domainPath = "/api/web/domain_info" // asked before a page is read
+	devices    = "/api/auth/trusted_devices"
+	bridge     = "/v1/environments/bridge"
+	sessions   = "/v1/code/sessions"
+	env        = `(?P<env>env_\w+)`
+	ses        = `(?P<ses>(cse|session)_\w+)`
 )
 
 type entry struct {
@@ -186,3 +187,11 @@ func passes(header string) bool {
 // tools are the ones that Anthropic runs on its side, by the start of their type: they reach the internet whatever the
 // sandbox's network, so the log names them. The words are these, never the sandbox's.
 var tools = []string{"advisor", "code_execution", "tool_search", "web_fetch", "web_search"}
+
+// staying are the tools that pass in a closed sandbox, by the start of their type: those that Claude Code runs itself, and two
+// of Anthropic's. By its documentation (read on 2026-12-27), the advisor is a model without tools, and the search only reads
+// the tools of the question. Code execution has no internet there either, but newer versions run other tools from it.
+var staying = []string{"advisor_", "bash_", "memory_", "text_editor_", "tool_search_tool_"}
+
+// Downloads is where Claude Code is installed from.
+const Downloads = "downloads.claude.ai"

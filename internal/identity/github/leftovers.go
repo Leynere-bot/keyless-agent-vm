@@ -115,6 +115,10 @@ func (i *Identity) Pushed(ctx context.Context, client *http.Client, token, branc
 		return nil, nil, err
 	}
 	for _, fork := range missing {
+		if i.Private && token == "" {
+			unseen = errors.Join(unseen, fmt.Errorf("%s is private: without a token that works, nobody can look at it from here", fork))
+			continue
+		}
 		unseen = errors.Join(unseen, fmt.Errorf("%s is no more among the bot's repos", fork))
 	}
 	own := &rules{Access: Access{Branches: branches}}

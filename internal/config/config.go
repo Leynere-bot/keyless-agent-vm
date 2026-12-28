@@ -62,9 +62,11 @@ type ClaudeCode struct {
 
 // Network says what leaves the sandbox besides reads.
 type Network struct {
-	Mode       string  `json:"mode"`
-	Unreadable string  `json:"unreadable"`
-	Write      []Write `json:"write"`
+	Mode       string `json:"mode"`
+	Unreadable string `json:"unreadable"`
+	// Read are the only hosts that are read, or nil for any: an empty list is not the same, so nil is left out when it is written.
+	Read  []string `json:"read,omitzero"`
+	Write []Write  `json:"write"`
 }
 
 // Write is a host that takes git's fetch, or any write if Any is set.
@@ -83,6 +85,7 @@ type GitHub struct {
 	Account   string   `json:"account"`
 	Repos     []string `json:"repos"`
 	Upstreams []string `json:"upstreams"`
+	Private   bool     `json:"private"` // the upstreams, all of one organization
 }
 
 // Days is a duration written as "30d".
@@ -164,7 +167,39 @@ func ParseSandbox(r io.Reader, name string) (*Sandbox, error) {
 		}
 		hosts[w.Host] = true
 	}
+	if s.Network.Read != nil && s.Network.Mode == "open" {
+		return nil, errors.New("network.read: it lists the only hosts that are read, and network.mode: open lets everything through")
+	}
+	if g := s.Identities.GitHub; g != nil && g.Private {
+		if err := closed(g, s.Network); err != nil {
+			return nil, fmt.Errorf("identities.github.private: %w", err)
+		}
+	}
 	return s, nil
+}
+
+// closed refuses what would let the code of private repos out (docs/plan.md, "Private repos").
+func closed(g *GitHub, n Network) error {
+	if len(g.Upstreams) == 0 {
+		return errors.New("it is about the upstreams, and there is none")
+	}
+	org, _, _ := strings.Cut(g.Upstreams[0], "/")
+	for _, up := range g.Upstreams {
+		if owner, _, _ := strings.Cut(up, "/"); !strings.EqualFold(owner, org) {
+			return errors.New("the private upstreams of a sandbox belong to one organization")
+		}
+	}
+	switch {
+	case n.Mode == "open":
+		return errors.New("network.mode: open would let their code out")
+	case n.Unreadable == "allow":
+		return errors.New("network.unreadable: allow would let their code out")
+	case slices.ContainsFunc(n.Write, func(w Write) bool { return w.Any }):
+		return errors.New("an entry of network.write with any: true would let their code out")
+	case n.Read == nil:
+		return errors.New("network.read is needed: the only hosts that this sandbox reads, or [] for none")
+	}
+	return nil
 }
 
 // ParseSettings reads the CLI's own settings.
