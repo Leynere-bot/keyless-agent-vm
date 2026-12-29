@@ -49,13 +49,26 @@ type reader struct {
 	pack    []byte
 	objects []object
 	left    int64 // bytes that may still be unpacked
-	each    func(what string, content []byte) error
+	each    func(kind int, content []byte) error
 	zlib    io.ReadCloser
 }
 
 // Objects gives each object of the pack: the text of a commit or a tag, the content of a file, the names in a folder. It
 // stops at the first error of each, or when more than limit bytes were unpacked.
 func (p *Push) Objects(limit int64, each func(what string, content []byte) error) error {
+	return p.walk(limit, func(kind int, content []byte) error {
+		if kind == tree {
+			var err error
+			if content, err = inFolder(content); err != nil {
+				return err
+			}
+		}
+		return each(names[kind], content)
+	})
+}
+
+// walk gives each object as git stores it.
+func (p *Push) walk(limit int64, each func(kind int, content []byte) error) error {
 	if len(p.pack) == 0 {
 		return nil
 	}
@@ -86,7 +99,7 @@ func (p *Push) Objects(limit int64, each func(what string, content []byte) error
 				return errBroken
 			}
 			r.objects[against].based = append(r.objects[against].based, i)
-		} else if err := r.give(o.kind, content); err != nil {
+		} else if err := r.each(o.kind, content); err != nil {
 			return err
 		}
 		starts[start] = i
@@ -130,7 +143,7 @@ func (r *reader) follow(based []int, kind int, base []byte, depth int, held int6
 		if err != nil {
 			return err
 		}
-		if err := r.give(kind, content); err != nil {
+		if err := r.each(kind, content); err != nil {
 			return err
 		}
 		if err := r.follow(r.objects[i].based, kind, content, depth+1, held+int64(len(delta))); err != nil {
@@ -278,16 +291,6 @@ func (r *reader) apply(base, delta []byte) ([]byte, error) {
 		return nil, errBroken
 	}
 	return content, nil
-}
-
-func (r *reader) give(kind int, content []byte) error {
-	if kind == tree {
-		var err error
-		if content, err = inFolder(content); err != nil {
-			return err
-		}
-	}
-	return r.each(names[kind], content)
 }
 
 // inFolder gives the names in a folder, one on each line, and the commits of other repos (submodules). Each entry is a mode, a space, a name, a zero and 20 bytes.

@@ -81,7 +81,7 @@ const (
 // owners says where the owner of a sandbox ends a login that destroy could not.
 var owners = map[string]string{
 	ClaudeKind: "sign it out on claude.ai, in the settings of the account",
-	GitHubKind: "revoke it on https://github.com/settings/tokens, signed in as the bot",
+	GitHubKind: "revoke it on https://github.com/settings/tokens, signed in as the bot, or on https://github.com/settings/personal-access-tokens for one of your own account",
 }
 
 // logins writes down the logins that a sandbox can get with a config, before it gets them.

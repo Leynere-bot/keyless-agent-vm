@@ -22,6 +22,17 @@ var instead = map[string]string{
 	"deleteIssueComment": "gh api -X DELETE repos/<upstream>/issues/comments/<id>",
 }
 
+// insteadOwn is the same with its owner's account.
+var insteadOwn = map[string]string{
+	"addComment":         "gh api repos/<repo>/issues/<number>/comments -f body=…",
+	"updateIssueComment": "gh api -X PATCH repos/<repo>/issues/comments/<id> -f body=…",
+	"createIssue":        "gh api repos/<repo>/issues -f title=… -f body=…",
+	"updateIssue":        "gh api -X PATCH repos/<repo>/issues/<number> -f title=… -f body=…",
+	"closeIssue":         "gh api -X PATCH repos/<repo>/issues/<number> -f state=closed",
+	"reopenIssue":        "gh api -X PATCH repos/<repo>/issues/<number> -f state=open",
+	"updatePullRequest":  "gh api -X PATCH repos/<repo>/issues/<number> -f title=… -f body=…",
+}
+
 // GitHub's reader and this one can disagree on where a comment or a string ends, and so on what is only text: the words
 // below count wherever they are.
 var (
@@ -77,10 +88,14 @@ func (g *rules) judgeGraph(body []byte) (string, error) {
 		return asks, errors.New("a mutation is alone in its document here, and not in a fragment")
 	}
 	if one.Name != "createPullRequest" {
-		if rest := instead[one.Name]; rest != "" {
+		words := instead
+		if g.Own {
+			words = insteadOwn
+		}
+		if rest := words[one.Name]; rest != "" {
 			return asks, fmt.Errorf("%s does not pass here, use the REST API: %s", one.Name, rest)
 		}
-		return asks, fmt.Errorf("no other mutation than createPullRequest passes here. %w", errWrite)
+		return asks, fmt.Errorf("no other mutation than createPullRequest passes here. %w", g.errWrite())
 	}
 	return asks, g.judgePull(one, all["variables"])
 }
@@ -125,6 +140,12 @@ func (g *rules) judgePull(f *ast.Field, variables jsontext.Value) error {
 	id, _ := input["repositoryId"].(string)
 	if id == "" || !slices.ContainsFunc(g.Upstreams, func(r Repo) bool { return r.ID == id }) {
 		return errors.New("this sandbox opens pull requests only on the upstreams of its config")
+	}
+	if draft, _ := input["draft"].(bool); g.Own && !draft {
+		return errDraft
+	}
+	if base, _ := input["baseRefName"].(string); g.Own && !ownBase(base) {
+		return errBase
 	}
 	head, _ := input["headRefName"].(string)
 	if from := input["headRepositoryId"]; from != nil {

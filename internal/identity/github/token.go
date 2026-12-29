@@ -1,6 +1,7 @@
 package github
 
 import (
+	"bytes"
 	"context"
 	"encoding/json/v2"
 	"errors"
@@ -26,6 +27,7 @@ type Identity struct {
 	Upstreams []Repo    `json:"upstreams"`
 	Forks     []Repo    `json:"forks"`
 	Private   bool      `json:"private"` // the upstreams, and so the forks
+	Own       bool      `json:"own"`     // it is its owner's account, not the bot's: the forks are then the upstreams themselves
 }
 
 // Token gives the token in use, or nothing.
@@ -46,7 +48,7 @@ func (i *Identity) Drop(token string) {
 
 // Same refuses the identity of another account than before: what was pushed as the first one would be out of sight at destroy.
 func (i *Identity) Same(before *Identity) error {
-	if before.ID != 0 && before.ID != i.ID {
+	if before.ID != 0 && (before.ID != i.ID || before.Own != i.Own) {
 		return unfit("it is of %s, and this sandbox worked as %s until now: a new sandbox can have it", i.Bot, before.Bot)
 	}
 	return nil
@@ -72,7 +74,8 @@ func (i *Identity) Keeps(want Want) error {
 type Want struct {
 	Repos     []string // only read
 	Upstreams []string
-	Private   bool // the upstreams, all of one organization
+	Private   bool // the upstreams, all of one organization, or of the account with Own
+	Own       bool // with its owner's account, and no fork
 }
 
 // Scope is the only one that the token has: with public_repo, no private repo is in reach (docs/adr/0003-github-identity.md).
@@ -135,7 +138,7 @@ func (a *account) read(ctx context.Context, path string, into any) (http.Header,
 	case answer.StatusCode == http.StatusUnauthorized:
 		return nil, ErrRefused
 	case answer.StatusCode != http.StatusOK:
-		return nil, &statusError{path, answer.StatusCode}
+		return nil, &statusError{path, answer.StatusCode, bytes.Contains(b, []byte(noRight))}
 	case err != nil || json.Unmarshal(b, into) != nil:
 		return nil, fmt.Errorf("the answer of GitHub to %s cannot be read", path)
 	}
@@ -155,9 +158,13 @@ func (a *account) do(r *http.Request) (*http.Response, error) {
 }
 
 type statusError struct {
-	path   string
-	status int
+	path    string
+	status  int
+	noRight bool // GitHub says that the token has no right to it
 }
+
+// noRight is how GitHub says that a fine-grained token lacks a right (seen on 2026-12-29).
+const noRight = "Resource not accessible by personal access token"
 
 func (e *statusError) Error() string { return fmt.Sprintf("GitHub answers %d to %s", e.status, e.path) }
 
@@ -209,6 +216,9 @@ func (r *repo) is(name string, private bool) bool {
 // Check reads what a token opens, and refuses one that opens more than a sandbox needs. It gives what the proxy's rules need:
 // the bot, the upstreams, and the bot's forks of them.
 func Check(ctx context.Context, client *http.Client, token string, want Want) (*Identity, error) {
+	if want.Own {
+		return checkOwn(ctx, client, token, want)
+	}
 	if !classic.MatchString(token) {
 		return nil, unfit("this is not a classic token: a fine-grained one cannot open a pull request on a repo where the bot has no role")
 	}
@@ -398,11 +408,14 @@ func (a *account) forkOf(ctx context.Context, bot, upstream string, own []string
 // private repos and the config is for public ones, or the other way round, as a start that was interrupted leaves them: its rules
 // would be those of the other kind.
 func (i *Identity) Access(branches string, want Want) *Access {
-	if i.Token() == "" || i.Private != want.Private {
+	if i.Token() == "" || i.Private != want.Private || i.Own != want.Own {
 		return Planned(want)
 	}
-	a := &Access{Bot: i.Bot, Token: i.Token, Branches: branches, Repos: want.Repos, Upstreams: i.Upstreams, Forks: i.Forks, Private: want.Private, Client: &http.Client{}}
-	if want.Private {
+	a := &Access{Bot: i.Bot, Token: i.Token, Branches: branches, Repos: want.Repos, Upstreams: i.Upstreams, Forks: i.Forks, Private: want.Private, Own: want.Own, Client: &http.Client{}}
+	switch {
+	case want.Own:
+		a.Again = i.againOwn(a.Client, want)
+	case want.Private:
 		a.Again = func(ctx context.Context) error {
 			_, err := Check(ctx, a.Client, i.Token(), want)
 			return err
@@ -413,5 +426,5 @@ func (i *Identity) Access(branches string, want Want) *Access {
 
 // Planned is the access of a config with no token.
 func Planned(want Want) *Access {
-	return &Access{Bot: "bot", Token: func() string { return "" }, Branches: "bot/x-0/", Repos: slices.Concat(want.Repos, want.Upstreams), Private: want.Private, Client: &http.Client{}}
+	return &Access{Bot: "bot", Token: func() string { return "" }, Branches: "bot/x-0/", Repos: slices.Concat(want.Repos, want.Upstreams), Private: want.Private, Own: want.Own, Client: &http.Client{}}
 }

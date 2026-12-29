@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
-	"net/url"
 	"os"
 	"path/filepath"
 	"slices"
@@ -88,7 +87,10 @@ func (s *Setup) GitHub(ctx context.Context, vm string, c *config.Sandbox) error 
 			}
 			if t.done {
 				s.sayToken(held, t, from.path)
-				if want.Private {
+				switch {
+				case want.Own:
+					return s.sayWorkflows(ctx, held)
+				case want.Private:
 					s.askSettings(held.Upstreams, known)
 				}
 				return nil
@@ -105,9 +107,7 @@ func (s *Setup) GitHub(ctx context.Context, vm string, c *config.Sandbox) error 
 				return err
 			}
 			fresh, next = true, time.Time{}
-			text := fmt.Sprintf("This sandbox needs a GitHub token, and has no network until then. In the browser of your own account, signed in to GitHub as the bot, open\n\n"+
-				"https://github.com/settings/tokens/new?description=%s&scopes=%s\n\n"+
-				"Leave %s alone ticked, choose when it expires, then save the token alone in %s. It is read, then deleted from there.", url.QueryEscape(short(vm)), want.Scope(), want.Scope(), from.path)
+			text := askToken(want, short(vm), from.path)
 			if t.failed != nil {
 				next = time.Now().Add(again)
 				text = fmt.Sprintf("It is tried again every %v, or as soon as another token is in %s. If the config is what is wrong, stop this command.", again, from.path)
@@ -121,6 +121,34 @@ func (s *Setup) GitHub(ctx context.Context, vm string, c *config.Sandbox) error 
 			return err
 		}
 	}
+}
+
+// askToken says how to make the token.
+func askToken(want github.Want, name, path string) string {
+	who, how := "the bot", "Leave "+want.Scope()+" alone ticked, choose when it expires"
+	if want.Own {
+		who = "yourself"
+		how = "Under \"Repository access\", choose \"Only select repositories\", and these alone: " + strings.Join(want.Upstreams, ", ") +
+			". Leave the rights as they are, Contents, Issues and Pull requests: above all, add neither Workflows nor Administration"
+	}
+	return fmt.Sprintf("This sandbox needs a GitHub token, and has no network until then. In the browser of your own account, signed in to GitHub as %s, open\n\n%s\n\n"+
+		"%s, then save the token alone in %s. It is read, then deleted from there.", who, want.TokenPage(name, ownDays), how, path)
+}
+
+// ownDays is when a token of its owner's account ends, if they do not choose.
+const ownDays = 30
+
+// sayWorkflows tells an owner where the agent's code can run outside the sandbox: what is there already is not kept from it.
+func (s *Setup) sayWorkflows(ctx context.Context, held *github.Identity) error {
+	repos, err := held.Workflows(ctx, s.Client)
+	if err != nil {
+		return fmt.Errorf("the workflows of the repos: %w", err)
+	}
+	if len(repos) > 0 {
+		s.Say("These repos have workflows. One that starts on a push, or on a draft pull request, runs what the agent wrote, with open internet, the secrets that it names and a token of GitHub's: with write, that code can push to main without the proxy. So check that the token only reads, on each repo's page Settings, Actions, General, under \"Workflow permissions\", and that no such workflow asks for more. One that starts on a comment or an issue, and an App that obeys them, takes the agent for you. Look at when each one starts:\n  https://github.com/" +
+			strings.Join(repos, "/tree/HEAD/.github/workflows\n  https://github.com/") + "/tree/HEAD/.github/workflows")
+	}
+	return nil
 }
 
 // askSettings has an owner look at what the bot's token cannot read (docs/adr/0003-github-identity.md, "Private repos").
@@ -264,7 +292,7 @@ func (s *Setup) sayToken(held *github.Identity, t tried, path string) {
 		text += ". Run start again to try the one that could not be used"
 	}
 	if others := len(held.Tokens) - 1 - t.later; others > 0 {
-		text += fmt.Sprintf(". %d more of this sandbox still work: revoke them on https://github.com/settings/tokens", others)
+		text += fmt.Sprintf(". %d more of this sandbox still work: revoke them on %s", others, held.Page())
 	}
 	s.Say(text)
 }
@@ -274,7 +302,7 @@ func (s *Setup) sayToken(held *github.Identity, t tried, path string) {
 func (s *Setup) Revoke(ctx context.Context, vm string, force bool) error {
 	held, err := s.Tokens.GitHub(vm)
 	if errors.Is(err, vault.ErrNone) {
-		return fmt.Errorf("what this sandbox held cannot be read any more: check that no token named %s is left on https://github.com/settings/tokens, nor in %s, then destroy with --force. The settings of the bot's forks are not looked at either", short(vm), s.handOver(vm).path)
+		return fmt.Errorf("what this sandbox held cannot be read any more: check that no token named %s is left on https://github.com/settings/tokens, on https://github.com/settings/personal-access-tokens for one of your own account, nor in %s, then destroy with --force. The settings of the bot's forks are not looked at either", short(vm), s.handOver(vm).path)
 	}
 	if err != nil {
 		return fmt.Errorf("%w. The settings of the bot's forks are not looked at either", err)
@@ -303,7 +331,7 @@ func (s *Setup) Revoke(ctx context.Context, vm string, force bool) error {
 		return failed
 	}
 	for len(held.Tokens) > 0 {
-		s.Say(fmt.Sprintf("Revoke the GitHub tokens named %s, signed in to GitHub as the bot: https://github.com/settings/tokens\n%d left. This goes on once GitHub refuses them, and stops after %v without a change: destroy can be run again. With --force, it does not wait, and they still work.", short(vm), len(held.Tokens), revoking))
+		s.Say(fmt.Sprintf("Revoke the GitHub tokens named %s, signed in to GitHub as the account that made them: %s\n%d left. This goes on once GitHub refuses them, and stops after %v without a change: destroy can be run again. With --force, it does not wait, and they still work.", short(vm), held.Page(), len(held.Tokens), revoking))
 		if err := s.nextRefused(ctx, vm, held); err != nil {
 			return err
 		}
@@ -322,7 +350,7 @@ func working(held *github.Identity) string {
 // lookAtForks tells the owner of a sandbox what would outlast its tokens, while they can still be used to read it. No sandbox
 // can add any of it through the proxy, so this says more of the proxy, or of the bot's account, than of this sandbox.
 func (s *Setup) lookAtForks(ctx context.Context, held *github.Identity) {
-	if held.Bot == "" { // no token was ever in use
+	if held.Bot == "" || held.Own { // no token was ever in use, or it could not read any of it
 		return
 	}
 	ctx, end := context.WithTimeout(ctx, time.Minute)
@@ -362,6 +390,13 @@ func (s *Setup) Purge(ctx context.Context, vm string, taking func() error) error
 	if held == nil || held.Bot == "" { // it never had GitHub
 		return nil
 	}
+	where, whose := "the bot's forks", "the bot"
+	if held.Own {
+		where, whose = "the repos of its config", "your account, for these repos,"
+		for i, r := range held.Forks {
+			where += []string{": ", ", "}[min(i, 1)] + r.Name
+		}
+	}
 	if err := taking(); err != nil {
 		return err
 	}
@@ -382,9 +417,9 @@ func (s *Setup) Purge(ctx context.Context, vm string, taking func() error) error
 		}
 		if len(left) == 0 {
 			if unseen != nil {
-				return fmt.Errorf("nothing else is left on the bot's forks, but look at this yourself:\n%w", unseen)
+				return fmt.Errorf("nothing else is left on %s, but look at this yourself:\n%w", where, unseen)
 			}
-			s.Say("GitHub: no branch " + branches + "* is left on the bot's forks")
+			s.Say("GitHub: no branch " + branches + "* is left on " + where)
 			return nil
 		}
 		text := fmt.Sprintf("GitHub: %d branch(es) of this sandbox to delete:", len(left))
@@ -393,7 +428,7 @@ func (s *Setup) Purge(ctx context.Context, vm string, taking func() error) error
 		}
 		s.Say(text)
 		if token == "" {
-			return errors.Join(fmt.Errorf("no token of this sandbox works any more to delete them with: save a new one of the bot alone in %s, or delete them yourself, then go on", from.path), unseen)
+			return errors.Join(fmt.Errorf("no token of this sandbox works any more to delete them with: save a new one of %s alone in %s, or delete them yourself, then go on", whose, from.path), unseen)
 		}
 		if look == looks {
 			return errors.Join(errors.New("GitHub still shows them"), unseen)
@@ -463,6 +498,10 @@ func (s *Setup) hub(ctx context.Context, vm string, held *github.Identity) error
 // hubRules are what the agents are told of GitHub.
 func hubRules(say func(string, ...any), held *github.Identity, branches string) {
 	say("\n## GitHub\n")
+	if held.Own {
+		ownRules(say, held, branches)
+		return
+	}
 	if held.Private {
 		say("You are `%s`, who can only read the repos you work on. They are private: their code and what they say go nowhere else. `git` and `gh` are set up.\n", held.Bot)
 	} else {
@@ -483,4 +522,20 @@ func hubRules(say func(string, ...any), held *github.Identity, branches string) 
 		say("- There is no web search here, and no question that gives an image or a document by its address: send the file.")
 	}
 	say("- When a push is refused because of a workflow file that you did not change, the fork is behind: stop, and ask me to sync it.")
+}
+
+// ownRules are hubRules with the account of the sandbox's owner.
+func ownRules(say func(string, ...any), held *github.Identity, branches string) {
+	say("You write on GitHub with my own account, `%s`: what you send there is under my name. These repos are private: their code and what they say go nowhere else. `git` and `gh` are set up.\n", held.Bot)
+	for _, up := range held.Upstreams {
+		say("- `%s`", up.Name)
+	}
+	say("- Push only branches named `%s<topic>`, to the repo itself: `git push origin HEAD:refs/heads/%s<topic>`. Work that is on no remote counts as lost when this sandbox is destroyed.", branches, branches)
+	say("- Open a pull request as a draft: `gh pr create --draft --repo <repo> --head %s<topic>`. It goes into the main branch, never into another one of yours. I mark it ready and merge it. Once it is ready, its branch and its text do not change any more: ask me to turn it back into a draft.", branches)
+	say("- Nothing you push changes the `.github` folder: the last commit of a branch has the one of the main branch as it is now. When the main branch changed it, merge that branch into yours. For a change there, give me the text of the file.")
+	say("- The other writes go through the REST API. To comment: `gh api repos/<repo>/issues/<number>/comments -f body=…`. To create an issue: `gh api repos/<repo>/issues -f title=… -f body=…`. To edit one: `gh api -X PATCH repos/<repo>/issues/<number>`, with `title`, `body` or, for an issue only, `state`. Never a label.")
+	say("- `gh pr view` needs `--json` and the fields you want, without `reviewRequests` nor `statusCheckRollup`: the token reads neither teams nor checks.")
+	say("- On GitHub, only the repos of this sandbox are read, but for GraphQL's queries. For the next page of a list, use `?page=2`: `gh api --paginate` is refused.")
+	say("- In what GitHub's API answers, the token in a link is taken out, in the text of a file or of a diff too: `git` gives them as they are.")
+	say("- There is no web search here, and no question that gives an image or a document by its address: send the file.")
 }

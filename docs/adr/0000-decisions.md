@@ -1,7 +1,7 @@
 # ADR 0000: the decisions taken before the code
 
 - **Status**: accepted, from 2026-12-18 to 2026-12-26
-- **Decides**: D1 to D16, so that issues and pull requests can cite them
+- **Decides**: D1 to D17, so that issues and pull requests can cite them
 
 The full text, with its reasons and dates, is the plan's [Decisions](../plan.md#decisions) table, which stays the reference. This page is its index. A decision that changes gets an ADR of its own, and its line here points to it.
 
@@ -23,3 +23,4 @@ The full text, with its reasons and dates, is the plan's [Decisions](../plan.md#
 | D14 | An organization account for Claude for now, kept to Claude Code's own work by the proxy; a personal account once that ends | [ADR 0002](0002-agents.md) |
 | D15 | In the MVP: fork mode only, no GraphQL write but `createPullRequest`, headers on reads capped rather than listed | |
 | D16 | Private repos from a fork too, where an organization gives the bot the Read role, with the hosts it reads listed | M9 |
+| D17 | Private repos of a personal account with its owner's own account, chosen in the config | [ADR 0004](0004-own-account.md) |

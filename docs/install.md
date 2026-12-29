@@ -241,7 +241,7 @@ The agent works as a **bot**: a GitHub account of its own, with no role on your 
 
 5. It asks for a token, with the link to make it and the file to save it in. The proxy keeps it, and the VM never sees it. At the end, `destroy` waits until you have revoked it.
 
-For a private repo, [its owner sets up more](private-repos.md). Every key of a config is in the [example](../examples/dev.yaml) and the [schema](../schema/sandbox.schema.json).
+For a private repo, [its owner sets up more](private-repos.md). For one of your personal account, there is [another way](own-account.md). Every key of a config is in the [example](../examples/dev.yaml) and the [schema](../schema/sandbox.schema.json).
 
 ## Remove it all
 

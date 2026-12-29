@@ -387,6 +387,15 @@ func FuzzPush(f *testing.F) {
 		if err := p.Objects(limit, func(_ string, content []byte) error { all += len(content); return nil }); err == nil && all > limit {
 			t.Errorf("%d bytes unpacked", all)
 		}
+		tips, err := p.Tips(limit, ".github")
+		for _, tip := range tips {
+			if !slices.ContainsFunc(p.Commands, func(c Command) bool { return c.New == tip.Commit }) || tip.Read && tip.Tree == "" {
+				t.Errorf("%+v", tip)
+			}
+		}
+		if err != nil && tips != nil {
+			t.Error("tips with an error")
+		}
 		for _, c := range p.Commands {
 			if !bytes.Contains(p.Head, []byte(c.Ref)) || !strings.HasPrefix(c.Ref, "refs/") {
 				t.Errorf("%q was not sent", c.Ref)

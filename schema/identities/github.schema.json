@@ -5,7 +5,10 @@
   "additionalProperties": false,
   "required": ["account", "repos"],
   "properties": {
-    "account": { "enum": ["bot"] },
+    "account": {
+      "description": "bot: a second account, with no role on the upstreams, which works from its forks. own: your own account, which works in the upstreams themselves, on private repos of that account only (private: true).",
+      "enum": ["bot", "own"]
+    },
     "repos": {
       "description": "The only repos this sandbox reaches with its token. The upstreams and the bot's forks of them count as listed.",
       "$ref": "#/$defs/repos"
@@ -15,7 +18,7 @@
       "$ref": "#/$defs/repos"
     },
     "private": {
-      "description": "true when the upstreams are private repos, all of one organization, where the bot is an outside collaborator with the Read role. The network is then closed but for network.read.",
+      "description": "true when the upstreams are private repos, all of one organization, where the bot is an outside collaborator with the Read role, or all of your account with account: own. The network is then closed but for network.read.",
       "type": "boolean",
       "default": false
     }

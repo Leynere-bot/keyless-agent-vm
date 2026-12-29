@@ -54,6 +54,8 @@ type Access struct {
 	Client    *http.Client
 	// Private says that the upstreams are. No other repo is then read, and no answer holds a login to one of them.
 	Private bool
+	// Own says that Bot is the sandbox's owner: its branches are in the upstreams, which Forks names too.
+	Own bool
 	// Again checks what the token opens once more while the sandbox runs, or is nil: an owner can raise the bot's role on a
 	// private repo, or make it public, without the bot accepting anything.
 	Again func(context.Context) error
@@ -145,6 +147,12 @@ func (a Access) Rules() (map[string]*proxy.Rule, error) {
 		if owner, _, _ := strings.Cut(f.Name, "/"); !strings.EqualFold(owner, a.Bot) {
 			return nil, fmt.Errorf("%s is not a fork of the bot's", f.Name)
 		}
+		if a.Own && !slices.Contains(a.Upstreams, f) {
+			return nil, fmt.Errorf("%s is no upstream, and there is no fork with this account", f.Name)
+		}
+	}
+	if a.Own && !a.Private {
+		return nil, errors.New("with its owner's account, a sandbox works on private repos only")
 	}
 	a.Repos = names
 	client := *a.Client
@@ -188,6 +196,9 @@ func (g *rules) ownBranch(name string) bool {
 // ownHead says whether the head of a pull request, "<login>:<branch>", is a branch of this sandbox in the bot's fork.
 func (g *rules) ownHead(head string) bool {
 	login, name, ok := strings.Cut(head, ":")
+	if g.Own && !ok { // in the repo itself, a branch goes by its name alone
+		return g.ownBranch(head)
+	}
 	return ok && strings.EqualFold(login, g.Bot) && g.ownBranch(name)
 }
 

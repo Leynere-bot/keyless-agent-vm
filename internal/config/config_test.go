@@ -184,6 +184,26 @@ func TestPrivateSandbox(t *testing.T) {
 	}
 }
 
+// With its owner's own account, a sandbox works on private repos, and all that is true of those holds.
+func TestOwnSandbox(t *testing.T) {
+	plain := regexp.MustCompile(`(?m)^ *#.*\n`).ReplaceAllString(example(t, "dev.yaml"), "")
+	doc := change(t, plain, "account: bot", "account: own")
+	if _, err := ParseSandbox(strings.NewReader(doc), "dev"); err == nil || !strings.Contains(err.Error(), "private repos only") {
+		t.Errorf("public repos: %v", err)
+	}
+	doc = change(t, doc, "    repos: []\n", "    repos: []\n    private: true\n")
+	if _, err := ParseSandbox(strings.NewReader(doc), "dev"); err == nil || !strings.Contains(err.Error(), "network.read is needed") {
+		t.Errorf("an open network: %v", err)
+	}
+	s, err := ParseSandbox(strings.NewReader(change(t, doc, "  write: []\n", "  write: []\n  read: []\n")), "dev")
+	if err != nil || !s.Identities.GitHub.Own() {
+		t.Errorf("%v", err)
+	}
+	if _, err := ParseSandbox(strings.NewReader(change(t, plain, "account: bot", "account: me")), "dev"); err == nil {
+		t.Error("an account that is not known")
+	}
+}
+
 func TestSandboxAccepted(t *testing.T) {
 	doc := example(t, "dev.yaml")
 	for name, c := range map[string]struct{ from, to string }{

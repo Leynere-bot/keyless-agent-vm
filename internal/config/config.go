@@ -87,8 +87,11 @@ type GitHub struct {
 	Account   string   `json:"account"`
 	Repos     []string `json:"repos"`
 	Upstreams []string `json:"upstreams"`
-	Private   bool     `json:"private"` // the upstreams, all of one organization
+	Private   bool     `json:"private"` // the upstreams, all of one owner
 }
+
+// Own says that the sandbox works with its owner's account.
+func (g *GitHub) Own() bool { return g.Account == "own" }
 
 // Days is a duration written as "30d".
 type Days time.Duration
@@ -172,6 +175,9 @@ func ParseSandbox(r io.Reader, name string) (*Sandbox, error) {
 	if s.Network.Read != nil && s.Network.Mode == "open" {
 		return nil, errors.New("network.read: it lists the only hosts that are read, and network.mode: open lets everything through")
 	}
+	if g := s.Identities.GitHub; g != nil && g.Own() && !g.Private {
+		return nil, errors.New("identities.github.account: own works on private repos only, with private: true")
+	}
 	if g := s.Identities.GitHub; g != nil && g.Private {
 		if err := closed(g, s.Network); err != nil {
 			return nil, fmt.Errorf("identities.github.private: %w", err)
@@ -188,6 +194,9 @@ func closed(g *GitHub, n Network) error {
 	org, _, _ := strings.Cut(g.Upstreams[0], "/")
 	for _, up := range g.Upstreams {
 		if owner, _, _ := strings.Cut(up, "/"); !strings.EqualFold(owner, org) {
+			if g.Own() {
+				return errors.New("with account: own, the upstreams all belong to that account")
+			}
 			return errors.New("the private upstreams of a sandbox belong to one organization")
 		}
 	}
