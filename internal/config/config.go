@@ -48,6 +48,8 @@ type Resources struct {
 	CPUs   int    `json:"cpus"`
 	Memory string `json:"memory"`
 	Disk   string `json:"disk"`
+	// System is the part of Disk that is not Docker's, or empty for the runtime's own choice.
+	System string `json:"system"`
 }
 
 // Agents holds one entry per agent to install; nil means not installed.

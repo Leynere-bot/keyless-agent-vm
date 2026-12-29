@@ -31,7 +31,7 @@ type world struct {
 	Fail           string           // the command that fails
 	Calls          [][]string
 	Env            []string // of the last create
-	Docker         string   // the size asked for Docker's disk
+	System, Docker string   // the sizes asked for the two disks
 	Kit            string   // what a VM is made from, instead of what was asked
 	Digest         string   // and its digest
 	Noise          string   // written after each answer in JSON
@@ -146,7 +146,7 @@ func play(dir string, args []string) int {
 		if s, err := os.Stat(after("--env-file")); err != nil || goruntime.GOOS != "windows" && s.Mode() != 0o600 {
 			return fail(1, "the file of the password is open to others")
 		}
-		w.Env, w.Docker = strings.Fields(string(b)), os.Getenv("DOCKER_SANDBOXES_DOCKER_SIZE")
+		w.Env, w.System, w.Docker = strings.Fields(string(b)), os.Getenv("DOCKER_SANDBOXES_ROOT_SIZE"), os.Getenv("DOCKER_SANDBOXES_DOCKER_SIZE")
 		w.VMs[name] = &fakeVM{Status: "running", Kit: cmp.Or(w.Kit, args[len(args)-1])}
 		writes()
 		fmt.Println("✓ Created sandbox " + name)

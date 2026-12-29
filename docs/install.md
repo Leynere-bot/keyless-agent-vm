@@ -180,7 +180,7 @@ runtime: docker-sandboxes
 resources:
   cpus: 2
   memory: 3G    # 6G and a disk of 30G if it runs k3d or kind
-  disk: 21G
+  disk: 21G     # 11G should be enough with a line system: 10G below, not tried at work yet
 agents:
   claude-code: {}
 lifetime: 30d

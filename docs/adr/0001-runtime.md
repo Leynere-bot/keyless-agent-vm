@@ -41,6 +41,20 @@ What a sandbox with 2 GB and 2 processors uses on the host:
 
 The processor stays near 0 in both cases, and `sbx`'s daemon takes 135 to 190 MB. Inside the VM, a one-node k3d cluster uses about 760 MB; its cost on the host was not measured.
 
+**The size of the disks**, tried on 2026-12-29 with `sbx` 0.57.0. `sbx` gives a sandbox two disks, the system's (20 GB) and Docker's. [Its documentation](https://docs.docker.com/sandboxes-cli/troubleshooting/) has a variable for each, read at `create`, and shows the system's only made larger:
+
+| Tried | Seen |
+|---|---|
+| `DOCKER_SANDBOXES_ROOT_SIZE=8g`, and 1 GB for Docker | Created: 7.8 GB for `/` in the VM, 974 MB for Docker |
+| The same without that variable | 20 GB for `/` |
+| A file of 9 GB in the sandbox of 8 GB | Refused: no space left on device |
+| 2 GB written, then deleted in the VM | The host's drive lost about 2.5 GB of free space, and had 2 GB back a few seconds later. It is the whole drive's, so other programs count too |
+| A stop and a start | Still 7.8 GB |
+
+A new sandbox shows 2.5 MB used on `/`, and `sbx df` one image for the two sandboxes: it seems to be stored once, beside these disks. Its size on the host was not measured here.
+
+Not tried: less than 8 GB, which the CLI refuses; a small disk with Claude Code and tools at work, so 10 GB is an estimate; the limit of Docker's disk, and a large image deleted from it.
+
 ## Options set aside
 
 **`sbx`'s upstream proxy setting**, which would have kept the Claude login in `sbx`. It fails three times: an HTTPS request to an IPv6 address with no server name left directly ([#605](https://github.com/docker/sbx-releases/issues/605)); after a daemon restart, two sandboxes sent to two ports came in by the same one; with the setting removed, traffic left directly instead of being refused.

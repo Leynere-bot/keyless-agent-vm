@@ -53,6 +53,20 @@ func TestExampleSandbox(t *testing.T) {
 	}
 }
 
+// The size of the system's disk is read, and empty if the file does not say it.
+func TestSystemDisk(t *testing.T) {
+	doc := example(t, "dev.yaml")
+	for want, doc := range map[string]string{"": doc, "10G": change(t, doc, "  disk: 30G\n", "  disk: 30G\n  system: 10G\n")} {
+		s, err := ParseSandbox(strings.NewReader(doc), "dev")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if s.Resources.System != want || s.Resources.Disk != "30G" {
+			t.Errorf("read %+v, want the system %q", s.Resources, want)
+		}
+	}
+}
+
 func TestStrictDefaults(t *testing.T) {
 	doc, _, _ := strings.Cut(example(t, "dev.yaml"), "network:")
 	s, err := ParseSandbox(strings.NewReader(doc), "dev")
@@ -104,6 +118,7 @@ func TestSandboxRefused(t *testing.T) {
 		"too many processors":            {"cpus: 2", "cpus: 65", "resources.cpus"},
 		"a size without its unit":        {"memory: 6G", "memory: 6", "resources.memory"},
 		"a size of nothing":              {"disk: 30G", "disk: 0G", "resources.disk"},
+		"a system without its unit":      {"disk: 30G", "disk: 30G\n  system: 10", "resources.system"},
 		"no size of the disk":            {"  disk: 30G\n", "", "resources: missing property 'disk'"},
 		"unknown key in resources":       {"cpus: 2", "cpus: 2\n  gpus: 1", "gpus"},
 		"unknown key in network":         {"mode: restricted", "mode: restricted\n  allow: all", "allow"},

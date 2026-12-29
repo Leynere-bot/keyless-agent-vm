@@ -39,7 +39,9 @@ const (
 	digest = "sha256:8c717c549fb6290283d8544d972d7ebe0b846293a44a9beb33028703a9bc8f0e"
 	base   = "docker.io/sbx/shell@" + digest
 
-	rootDisk = 20 // GB, which sbx does not let choose. Docker has a disk of its own beside it
+	// In GB, the system's disk. Docker has one of its own beside it.
+	rootDisk    = 20 // what sbx gives when nothing is asked
+	minRootDisk = 8  // the smallest that was tried (ADR 0001)
 
 	host = "host.docker.internal" // my machine's loopback, seen from a sandbox
 )
@@ -111,7 +113,7 @@ func (r *Runtime) Check(ctx context.Context, c *config.Sandbox) error {
 	if n, err := strconv.ParseUint(strings.TrimSuffix(c.Resources.Memory, "G"), 10, 32); err != nil || n > have>>30 {
 		return fmt.Errorf("resources.memory: this machine has %dG", have>>30)
 	}
-	if _, err := dockerDisk(c); err != nil {
+	if _, _, err := disks(c); err != nil {
 		return err
 	}
 	if err := r.host(ctx); err != nil {
@@ -121,13 +123,19 @@ func (r *Runtime) Check(ctx context.Context, c *config.Sandbox) error {
 	return err
 }
 
-// dockerDisk is what is left of the disk for Docker, in GB.
-func dockerDisk(c *config.Sandbox) (int, error) {
-	n, err := strconv.Atoi(strings.TrimSuffix(c.Resources.Disk, "G"))
-	if err != nil || n <= rootDisk {
-		return 0, fmt.Errorf("resources.disk: Docker Sandboxes gives %dG to the system, and what is above it to Docker: ask for %dG or more", rootDisk, rootDisk+1)
+// disks shares the disk between the system and Docker, in GB.
+func disks(c *config.Sandbox) (system, docker int, err error) {
+	system = rootDisk
+	if s := c.Resources.System; s != "" {
+		if system, err = strconv.Atoi(strings.TrimSuffix(s, "G")); err != nil || system < minRootDisk {
+			return 0, 0, fmt.Errorf("resources.system: ask for %dG or more", minRootDisk)
+		}
 	}
-	return n - rootDisk, nil
+	all, err := strconv.Atoi(strings.TrimSuffix(c.Resources.Disk, "G"))
+	if err != nil || all <= system {
+		return 0, 0, fmt.Errorf("resources.disk: %dG of it is for the system, and the rest for Docker: ask for %dG or more, or for a smaller resources.system", system, system+1)
+	}
+	return system, all - system, nil
 }
 
 // host checks sbx itself, and that it opens nothing to all the VMs.
@@ -192,7 +200,7 @@ func (r *Runtime) Create(ctx context.Context, vm string, c *config.Sandbox) erro
 
 // create is Create without its checks.
 func (r *Runtime) create(ctx context.Context, vm string, c *config.Sandbox) error {
-	docker, err := dockerDisk(c)
+	system, docker, err := disks(c)
 	if err != nil {
 		return err
 	}
@@ -208,7 +216,11 @@ func (r *Runtime) create(ctx context.Context, vm string, c *config.Sandbox) erro
 		"--no-input", "create", "--name", vm, "--no-progress", "--skills", "off", "--static-mcp", "none",
 		"--cpus", strconv.Itoa(c.Resources.CPUs), "--memory", strings.ToLower(c.Resources.Memory), "--env-file", env, base,
 	}
-	_, err = r.call(ctx, []string{"DOCKER_SANDBOXES_DOCKER_SIZE=" + strconv.Itoa(docker) + "g"}, args...)
+	sizes := []string{"DOCKER_SANDBOXES_DOCKER_SIZE=" + strconv.Itoa(docker) + "g"}
+	if c.Resources.System != "" {
+		sizes = append(sizes, "DOCKER_SANDBOXES_ROOT_SIZE="+strconv.Itoa(system)+"g")
+	}
+	_, err = r.call(ctx, sizes, args...)
 	if err := errors.Join(err, r.forget(vm)); err != nil {
 		return err
 	}
