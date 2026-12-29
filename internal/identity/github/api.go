@@ -197,10 +197,10 @@ func text(v jsontext.Value) string {
 }
 
 func (g *rules) judgeAPI(r *http.Request, body []byte) (string, error) {
-	what, _, _ := writeOf(r)
+	what, repo, _ := writeOf(r)
 	switch what {
 	case graph:
-		return g.judgeGraph(body)
+		return g.judgeGraph(r, body)
 	case pull:
 		all, err := fields(body, "title", "head", "base", "body", "draft", "maintainer_can_modify")
 		if err != nil {
@@ -212,8 +212,11 @@ func (g *rules) judgeAPI(r *http.Request, body []byte) (string, error) {
 		if g.Own && string(all["draft"]) != "true" {
 			return "", errDraft
 		}
-		if g.Own && !ownBase(text(all["base"])) {
-			return "", errBase
+		if g.Own {
+			if !ownBase(text(all["base"])) {
+				return "", errBase
+			}
+			g.aimPull(r, repo, text(all["head"]), text(all["base"]))
 		}
 	case issue:
 		if _, err := fields(body, "title", "body"); err != nil {
@@ -246,10 +249,22 @@ func (g *rules) lastAPI(r *http.Request, asks string) error {
 	if what == graph && strings.HasPrefix(asks, string(ast.Query)) {
 		return nil
 	}
-	if err := g.stillNow(r.Context()); err != nil || what != change {
+	opens := g.Own && (what == pull || what == graph) // the only mutation that passes opens a pull request
+	if opens {
+		if err := g.waitAlone(r.Context()); err != nil {
+			return err
+		}
+	}
+	if err := g.stillNow(r.Context()); err != nil {
 		return err
 	}
-	return g.editable(r.Context(), repo, id, asks)
+	switch {
+	case what == change:
+		return g.editable(r.Context(), repo, id, asks)
+	case opens:
+		return g.lastOwnPull(r.Context())
+	}
+	return nil
 }
 
 const maxHeld = 8 << 20 // bytes of an answer that is read whole

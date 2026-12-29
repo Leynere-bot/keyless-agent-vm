@@ -2,7 +2,7 @@
 
 For a private repo that belongs to your personal account. The agent writes with **your own account**, on branches of its own in the repo. Why, and what was tried: [ADR 0004](adr/0004-own-account.md).
 
-**Prefer [the bot](private-repos.md) when the repo can belong to an organization**, a free one included: GitHub itself then keeps the agent from writing to it. Here, on GitHub Free, only the proxy does.
+**Prefer [the bot](private-repos.md) when the repo can belong to an organization**, a free one included: GitHub itself then keeps the agent from writing to it. Here, on GitHub Free, only the proxy does, and how the repo's workflows are set.
 
 **Before you start**, know what stays open:
 
@@ -30,6 +30,13 @@ For a private repo that belongs to your personal account. The agent writes with 
    ```
 
    `read` is explained in [the guide for the bot](private-repos.md#for-each-sandbox).
+
+   The agent's pull requests go into the default branch of each repo. To choose others, list them under `github`, repo by repo: the list replaces the default, so name `main` in it if you want it. `create` shows them.
+
+   ```yaml
+       bases:
+         YOUR-ACCOUNT/REPO: [main, dev]
+   ```
 3. **Run `create`.** It gives the link to make the token, signed in to GitHub as yourself. The page is filled in, but for the repos:
    - Under "Repository access", choose "Only select repositories", and those of the config alone. **Add no public repo**: `create` cannot see it.
    - Leave the rights as they are: Contents, Issues and Pull requests. Above all, add neither Workflows nor Administration.
@@ -41,7 +48,8 @@ For a private repo that belongs to your personal account. The agent writes with 
 
 - **You mark a pull request ready, and you merge it**, on GitHub. The agent only opens drafts.
 - **Once it is ready, its branch, its title and its text do not change any more.** If you mark it ready during a push, read it again. For one more change, turn it back into a draft.
-- **You change `.github/` yourself**, from your own session. When you did, the agent merges `main` into its branch before it can push again.
+- **You change `.github/` yourself**, from your own session. When you did, the agent merges the branch that its pull request goes into before it can push again. If you took a workflow out, have it do so, or close the pull request: until its next push, its branch still has the old folder.
+- **If you change where a pull request goes**, to a branch that is not one of those of the config, the agent can no longer push to it.
 - **Merge with the commit that you read**: `gh pr merge --match-head-commit <commit>`.
 
 ## At the end

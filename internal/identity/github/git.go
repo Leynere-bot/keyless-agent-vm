@@ -149,6 +149,11 @@ func (g *rules) lastPush(r *http.Request, _ string) error {
 	if _, asked := gitPath(r); asked != push {
 		return nil
 	}
+	if g.Own {
+		if err := g.waitAlone(r.Context()); err != nil {
+			return err
+		}
+	}
 	if err := g.stillNow(r.Context()); err != nil || !g.Own {
 		return err
 	}

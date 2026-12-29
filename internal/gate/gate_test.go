@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/tls"
 	"crypto/x509"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -1296,5 +1297,22 @@ func TestJournal(t *testing.T) {
 	last, err := os.ReadFile(path)
 	if err != nil || len(files) != 2 || len(last) > 100 || !strings.HasSuffix(string(last), "line 8 of ten letters\n") {
 		t.Errorf("%d files, %q, %v", len(files), last, err)
+	}
+}
+
+// What the config says of GitHub reaches the proxy, and what the vault keeps of it for a later start does too.
+func TestWanted(t *testing.T) {
+	g := &config.GitHub{Account: "own", Repos: []string{"owner/a"}, Upstreams: []string{"me/app"}, Private: true, Bases: map[string][]string{"me/app": {"dev"}}}
+	b, err := json.Marshal(ordersOf(&config.Sandbox{Identities: config.Identities{GitHub: g}}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var kept orders
+	if err := json.Unmarshal(b, &kept); err != nil {
+		t.Fatal(err)
+	}
+	want := github.Want{Repos: g.Repos, Upstreams: g.Upstreams, Private: true, Own: true, Bases: g.Bases}
+	if got := Wanted(kept.Identities.GitHub); !reflect.DeepEqual(got, want) {
+		t.Errorf("%+v", got)
 	}
 }

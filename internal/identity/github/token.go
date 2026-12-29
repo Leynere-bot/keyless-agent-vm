@@ -74,8 +74,9 @@ func (i *Identity) Keeps(want Want) error {
 type Want struct {
 	Repos     []string // only read
 	Upstreams []string
-	Private   bool // the upstreams, all of one organization, or of the account with Own
-	Own       bool // with its owner's account, and no fork
+	Private   bool                // the upstreams, all of one organization, or of the account with Own
+	Own       bool                // with its owner's account, and no fork
+	Bases     map[string][]string // with Own, the branches that pull requests go into, by upstream: its default one if it has no entry
 }
 
 // Scope is the only one that the token has: with public_repo, no private repo is in reach (docs/adr/0003-github-identity.md).
@@ -412,6 +413,14 @@ func (i *Identity) Access(branches string, want Want) *Access {
 		return Planned(want)
 	}
 	a := &Access{Bot: i.Bot, Token: i.Token, Branches: branches, Repos: want.Repos, Upstreams: i.Upstreams, Forks: i.Forks, Private: want.Private, Own: want.Own, Client: &http.Client{}}
+	for repo, all := range want.Bases {
+		if named(i.Upstreams, repo) { // a start that was interrupted can leave the config of other repos
+			if a.Bases == nil {
+				a.Bases = map[string][]string{}
+			}
+			a.Bases[repo] = all
+		}
+	}
 	switch {
 	case want.Own:
 		a.Again = i.againOwn(a.Client, want)

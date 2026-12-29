@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"maps"
 	"path/filepath"
 	"regexp"
 	"runtime"
@@ -88,6 +89,8 @@ type GitHub struct {
 	Repos     []string `json:"repos"`
 	Upstreams []string `json:"upstreams"`
 	Private   bool     `json:"private"` // the upstreams, all of one owner
+	// Bases are the branches that pull requests go into, by upstream. One with no entry has its default branch.
+	Bases map[string][]string `json:"bases,omitempty"`
 }
 
 // Own says that the sandbox works with its owner's account.
@@ -183,7 +186,35 @@ func ParseSandbox(r io.Reader, name string) (*Sandbox, error) {
 			return nil, fmt.Errorf("identities.github.private: %w", err)
 		}
 	}
+	if g := s.Identities.GitHub; g != nil && len(g.Bases) > 0 {
+		if err := g.checkBases(); err != nil {
+			return nil, fmt.Errorf("identities.github.bases: %w", err)
+		}
+	}
 	return s, nil
+}
+
+// ofSandbox finds a branch of a sandbox, however its name starts.
+var ofSandbox = regexp.MustCompile(`(?i)(^|/)bot/|^refs/`)
+
+func (g *GitHub) checkBases() error {
+	if !g.Own() {
+		return errors.New("it is for account: own")
+	}
+	seen := map[string]bool{}
+	for _, repo := range slices.Sorted(maps.Keys(g.Bases)) {
+		low := strings.ToLower(repo)
+		if seen[low] || !slices.ContainsFunc(g.Upstreams, func(up string) bool { return strings.EqualFold(up, repo) }) {
+			return fmt.Errorf("%s is not one of the upstreams, or is there twice", repo)
+		}
+		seen[low] = true
+		for _, name := range g.Bases[repo] {
+			if ofSandbox.MatchString(name) {
+				return fmt.Errorf("%s: a branch is given by its name alone, and never one of a sandbox (bot/…), which could delete it", name)
+			}
+		}
+	}
+	return nil
 }
 
 // closed refuses what would let the code of private repos out (docs/plan.md, "Private repos").

@@ -5,6 +5,7 @@ import (
 	"encoding/json/v2"
 	"errors"
 	"fmt"
+	"net/http"
 	"regexp"
 	"slices"
 	"strings"
@@ -42,7 +43,7 @@ var (
 
 // judgeGraph lets queries through, since the bot reads only what is public and the private repos of the config, and one
 // mutation: createPullRequest, alone, from a branch of this sandbox to an upstream.
-func (g *rules) judgeGraph(body []byte) (string, error) {
+func (g *rules) judgeGraph(r *http.Request, body []byte) (string, error) {
 	all, err := fields(body, "query", "variables", "operationName")
 	if err != nil {
 		return "", err
@@ -97,7 +98,7 @@ func (g *rules) judgeGraph(body []byte) (string, error) {
 		}
 		return asks, fmt.Errorf("no other mutation than createPullRequest passes here. %w", g.errWrite())
 	}
-	return asks, g.judgePull(one, all["variables"])
+	return asks, g.judgePull(r, one, all["variables"])
 }
 
 // roots names the fields at the root of a document: not its own name, which its sender chooses.
@@ -117,7 +118,7 @@ func roots(set ast.SelectionSet) string {
 	return strings.Join(names, ", ")
 }
 
-func (g *rules) judgePull(f *ast.Field, variables jsontext.Value) error {
+func (g *rules) judgePull(r *http.Request, f *ast.Field, variables jsontext.Value) error {
 	vars := map[string]any{}
 	if len(variables) > 0 && variables.Kind() != 'n' {
 		if json.Unmarshal(variables, &vars) != nil { // GitHub may also read a string that holds JSON
@@ -138,18 +139,23 @@ func (g *rules) judgePull(f *ast.Field, variables jsontext.Value) error {
 		}
 	}
 	id, _ := input["repositoryId"].(string)
-	if id == "" || !slices.ContainsFunc(g.Upstreams, func(r Repo) bool { return r.ID == id }) {
+	at := slices.IndexFunc(g.Upstreams, func(r Repo) bool { return r.ID == id })
+	if id == "" || at < 0 {
 		return errors.New("this sandbox opens pull requests only on the upstreams of its config")
 	}
 	if draft, _ := input["draft"].(bool); g.Own && !draft {
 		return errDraft
 	}
-	if base, _ := input["baseRefName"].(string); g.Own && !ownBase(base) {
-		return errBase
-	}
 	head, _ := input["headRefName"].(string)
+	if g.Own {
+		base, _ := input["baseRefName"].(string)
+		if !ownBase(base) {
+			return errBase
+		}
+		g.aimPull(r, g.Upstreams[at].Name, head, base)
+	}
 	if from := input["headRepositoryId"]; from != nil {
-		if !slices.ContainsFunc(g.Forks, func(r Repo) bool { return r.ID == from }) {
+		if !slices.ContainsFunc(g.Forks, func(r Repo) bool { return r.ID == from }) || g.Own && from != id {
 			return g.errHead()
 		}
 		if g.ownBranch(head) {

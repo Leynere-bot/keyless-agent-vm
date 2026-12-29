@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"net/url"
 	"os"
 	"path/filepath"
 	"slices"
@@ -89,7 +90,7 @@ func (s *Setup) GitHub(ctx context.Context, vm string, c *config.Sandbox) error 
 				s.sayToken(held, t, from.path)
 				switch {
 				case want.Own:
-					return s.sayWorkflows(ctx, held)
+					return s.sayTargets(ctx, held, want)
 				case want.Private:
 					s.askSettings(held.Upstreams, known)
 				}
@@ -138,20 +139,24 @@ func askToken(want github.Want, name, path string) string {
 // ownDays is when a token of its owner's account ends, if they do not choose.
 const ownDays = 30
 
-// sayWorkflows tells an owner where the agent's code can run outside the sandbox: what is there already is not kept from it.
-func (s *Setup) sayWorkflows(ctx context.Context, held *github.Identity) error {
-	repos, err := held.Workflows(ctx, s.Client)
+// sayTargets tells an owner where the pull requests go, and where the agent's code can run outside the sandbox: what is there
+// already is not kept from it.
+func (s *Setup) sayTargets(ctx context.Context, held *github.Identity, want github.Want) error {
+	all, err := held.Targets(ctx, s.Client, want)
 	if err != nil {
-		return fmt.Errorf("the workflows of the repos: %w", err)
+		return fmt.Errorf("the branches and the workflows of the repos: %w", err)
 	}
-	if len(repos) == 0 {
-		return nil
+	into, links := "The pull requests of this sandbox go into these branches only:", ""
+	for _, one := range all {
+		into += "\n  " + one.Repo + ": " + strings.Join(one.Into, ", ")
+		for _, name := range one.Workflows {
+			links += "\n  https://github.com/" + one.Repo + "/tree/" + (&url.URL{Path: name}).EscapedPath() + "/.github/workflows"
+		}
 	}
-	text := "These repos have workflows. One that starts on a push, or on a draft pull request, runs what the agent wrote, with open internet, the secrets that it names and a token of GitHub's: with write, that code can push to main without the proxy. So check that the token only reads, on each repo's page Settings, Actions, General, under \"Workflow permissions\", and that no such workflow asks for more. One that starts on a comment or an issue, and an App that obeys them, takes the agent for you. Look at when each one starts:"
-	for _, repo := range repos {
-		text += "\n  https://github.com/" + repo + "/tree/HEAD/.github/workflows"
+	s.Say(into)
+	if links != "" {
+		s.Say("These repos have workflows. One that starts on a push, or on a draft pull request, runs what the agent wrote, with open internet, the secrets that it names and a token of GitHub's: with write, that code can push to main without the proxy. So check that the token only reads, on each repo's page Settings, Actions, General, under \"Workflow permissions\", and that no such workflow asks for more. One that starts on a comment or an issue, and an App that obeys them, takes the agent for you. Look at when each one starts:" + links)
 	}
-	s.Say(text)
 	return nil
 }
 
@@ -501,10 +506,10 @@ func (s *Setup) hub(ctx context.Context, vm string, held *github.Identity) error
 }
 
 // hubRules are what the agents are told of GitHub.
-func hubRules(say func(string, ...any), held *github.Identity, branches string) {
+func hubRules(say func(string, ...any), held *github.Identity, branches string, bases map[string][]string) {
 	say("\n## GitHub\n")
 	if held.Own {
-		ownRules(say, held, branches)
+		ownRules(say, held, branches, bases)
 		return
 	}
 	if held.Private {
@@ -530,14 +535,20 @@ func hubRules(say func(string, ...any), held *github.Identity, branches string) 
 }
 
 // ownRules are hubRules with the account of the sandbox's owner.
-func ownRules(say func(string, ...any), held *github.Identity, branches string) {
+func ownRules(say func(string, ...any), held *github.Identity, branches string, bases map[string][]string) {
 	say("You write on GitHub with my own account, `%s`: what you send there is under my name. These repos are private: their code and what they say go nowhere else. `git` and `gh` are set up.\n", held.Bot)
 	for _, up := range held.Upstreams {
-		say("- `%s`", up.Name)
+		into := "its default branch"
+		for name, all := range bases {
+			if strings.EqualFold(name, up.Name) {
+				into = "`" + strings.Join(all, "` or `") + "`"
+			}
+		}
+		say("- `%s`: pull requests go into %s only. Start your branch from the one that it goes into.", up.Name, into)
 	}
 	say("- Push only branches named `%s<topic>`, to the repo itself: `git push origin HEAD:refs/heads/%s<topic>`. Work that is on no remote counts as lost when this sandbox is destroyed.", branches, branches)
-	say("- Open a pull request as a draft: `gh pr create --draft --repo <repo> --head %s<topic>`. It goes into the main branch, never into another one of yours. I mark it ready and merge it. Once it is ready, its branch and its text do not change any more: ask me to turn it back into a draft.", branches)
-	say("- Nothing you push changes the `.github` folder: the last commit of a branch has the one of the main branch as it is now. When the main branch changed it, merge that branch into yours. For a change there, give me the text of the file.")
+	say("- Open a pull request as a draft: `gh pr create --draft --repo <repo> --base <branch> --head %s<topic>`. I mark it ready and merge it. Once it is ready, its branch and its text do not change any more: ask me to turn it back into a draft.", branches)
+	say("- Nothing you push changes the `.github` folder: the last commit of a branch has the one of the branch that its pull request goes into, as it is now. When that one changed, merge it into yours. For a change there, give me the text of the file.")
 	say("- The other writes go through the REST API. To comment: `gh api repos/<repo>/issues/<number>/comments -f body=…`. To create an issue: `gh api repos/<repo>/issues -f title=… -f body=…`. To edit one: `gh api -X PATCH repos/<repo>/issues/<number>`, with `title`, `body` or, for an issue only, `state`. Never a label.")
 	say("- `gh pr view` needs `--json` and the fields you want, without `reviewRequests` nor `statusCheckRollup`: the token reads neither teams nor checks.")
 	say("- On GitHub, only the repos of this sandbox are read, but for GraphQL's queries. For the next page of a list, use `?page=2`: `gh api --paginate` is refused.")

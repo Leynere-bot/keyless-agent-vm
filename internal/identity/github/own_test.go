@@ -8,6 +8,7 @@ import (
 	"maps"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -75,6 +76,17 @@ func owned() *ownHub {
 		h.status["/repos/me/app"+r.read+"?per_page=1"] = 403
 	}
 	return h
+}
+
+// branches has the repo hold some, the first one by default, all with the same folder.
+func (h *ownHub) branches(names ...string) {
+	const at = "/repos/me/app"
+	root := strings.Repeat("a", 40)
+	h.answers[at] = strings.Replace(h.answers[ownRepo], "{", `{"default_branch":"`+names[0]+`",`, 1)
+	for _, name := range names {
+		h.answers[at+"/branches/"+url.PathEscape(name)] = `{"name":"` + name + `","commit":{"commit":{"tree":{"sha":"` + root + `"}}}}`
+	}
+	h.answers[at+treeAt+"/"+root] = `{"sha":"` + root + `","truncated":false,"tree":[]}`
 }
 
 var ownWant = Want{Repos: []string{"owner/other"}, Upstreams: []string{"Me/App"}, Private: true, Own: true}
@@ -150,8 +162,10 @@ func TestOwnAccess(t *testing.T) {
 	if a := i.Access("bot/dev-a1/", botWant); a.Token() != "" {
 		t.Error("the token is used as the bot's")
 	}
-	a := i.Access("bot/dev-a1/", ownWant)
-	if a.Token() != fineToken || a.Again == nil || !a.Own {
+	listed := ownWant
+	listed.Bases = map[string][]string{"Me/App": {"dev"}, "me/gone": {"main"}} // the second one as an interrupted start leaves it
+	a := i.Access("bot/dev-a1/", listed)
+	if a.Token() != fineToken || a.Again == nil || !a.Own || len(a.Bases) != 1 || !slices.Equal(a.Bases["Me/App"], []string{"dev"}) {
 		t.Errorf("%+v", a)
 	}
 	if err := i.Same(&Identity{ID: 7, Own: true}); err != nil {
@@ -186,11 +200,14 @@ func TestOwnAccess(t *testing.T) {
 	}
 }
 
-func ownRules(t testing.TB, h *ownHub) map[string]*proxy.Rule {
+func ownRules(t testing.TB, h *ownHub, bases ...string) map[string]*proxy.Rule {
 	t.Helper()
-	app := []Repo{{"me/app", "R_app"}}
+	app := []Repo{{"me/lib", "R_lib"}, {"me/app", "R_app"}}
 	a := Access{Bot: "Me", Token: func() string { return fineToken }, Branches: "bot/dev-a1/", Repos: []string{"owner/other"}, Upstreams: app, Forks: app,
 		Private: true, Own: true, Client: &http.Client{Transport: h}}
+	if len(bases) > 0 {
+		a.Bases = map[string][]string{"Me/App": bases}
+	}
 	all, err := a.Rules()
 	if err != nil {
 		t.Fatal(err)
@@ -220,7 +237,7 @@ func TestOwnWrites(t *testing.T) {
 		"the same, by its whole name":     {"POST", repo + "/pulls", `{"title":"t","head":"bot/dev-a1/y","base":"refs/heads/bot/dev-a1/x","draft":true}`, false},
 		"the same, by half of it":         {"POST", repo + "/pulls", `{"title":"t","head":"bot/dev-a1/y","base":"heads/Bot/dev-a1/x","draft":true}`, false},
 		"into nothing":                    {"POST", repo + "/pulls", `{"title":"t","head":"bot/dev-a1/y","draft":true}`, false},
-		"into a branch of mine":           {"POST", repo + "/pulls", `{"title":"t","head":"bot/dev-a1/y","base":"next/robot/v2","draft":true}`, true},
+		"into a branch of mine":           {"POST", repo + "/pulls", `{"title":"t","head":"bot/dev-a1/y","base":"next/robot/v2","draft":true}`, false},
 		"GraphQL, into its own branch":    {"POST", api + "/graphql", mutation("createPullRequest", `"repositoryId":"R_app","baseRefName":"bot/dev-a1/x","title":"t","headRefName":"bot/dev-a1/y","draft":true`), false},
 		"a ready pull request's text":     {"PATCH", repo + "/issues/4", `{"body":"b"}`, false},
 		"one that does not say, its text": {"PATCH", repo + "/issues/5", `{"body":"b"}`, false},
@@ -228,6 +245,7 @@ func TestOwnWrites(t *testing.T) {
 		"an issue made a pull request":    {"POST", repo + "/pulls", `{"issue":1,"head":"bot/dev-a1/x","base":"main","draft":true}`, false},
 		"GraphQL, a draft":                {"POST", api + "/graphql", mutation("createPullRequest", pull+`"headRefName":"bot/dev-a1/x","draft":true`), true},
 		"GraphQL, as gh does":             {"POST", api + "/graphql", mutation("createPullRequest", pull+`"headRefName":"bot/dev-a1/x","headRepositoryId":"R_app","draft":true`), true},
+		"GraphQL, from another repo":      {"POST", api + "/graphql", mutation("createPullRequest", pull+`"headRefName":"bot/dev-a1/x","headRepositoryId":"R_lib","draft":true`), false},
 		"GraphQL, ready":                  {"POST", api + "/graphql", mutation("createPullRequest", pull+`"headRefName":"bot/dev-a1/x","draft":false`), false},
 		"GraphQL, it does not say":        {"POST", api + "/graphql", mutation("createPullRequest", pull+`"headRefName":"bot/dev-a1/x"`), false},
 		"GraphQL, a branch of mine":       {"POST", api + "/graphql", mutation("createPullRequest", pull+`"headRefName":"work","draft":true`), false},
@@ -270,6 +288,7 @@ func TestOwnWrites(t *testing.T) {
 		"the repo's end":                  {"DELETE", repo, ``, false},
 	} {
 		h := owned()
+		h.branches("main", "bot/dev-a1/x")
 		h.answers["/repos/me/app/issues/1"] = `{"number":1,"user":{"login":"Me"}}`
 		h.answers["/repos/me/app/issues/2"] = `{"number":2,"user":{"login":"Me"},"draft":true,"pull_request":{"url":"x"}}`
 		h.answers["/repos/me/app/issues/4"] = `{"number":4,"user":{"login":"Me"},"draft":false,"pull_request":{"url":"x"}}`
@@ -360,7 +379,7 @@ func (w work) push(has []string, to map[string]string) string {
 // serve has GitHub answer for the commits that it has, and for its main branch.
 func (w work) serve(h *ownHub, main string, has ...string) {
 	const at = "/repos/me/app"
-	h.answers[at] = strings.Replace(h.answers[ownRepo], "{", `{"default_branch":"main",`, 1)
+	h.branches("main")
 	root := func(commit string) string { return w.git("rev-parse", commit+"^{tree}") }
 	h.answers[at+"/branches/main"] = `{"name":"main","commit":{"sha":"` + main + `","commit":{"tree":{"sha":"` + root(main) + `"}}}}`
 	for _, one := range append(has, main) {
@@ -400,9 +419,11 @@ func TestOwnPush(t *testing.T) {
 		_, _, err := ask(t, ownRules(t, h), "POST", "https://github.com/me/app.git/git-receive-pack", body, "Content-Type", "application/x-git-receive-pack-request")
 		return err
 	}
+	served := owned()
+	w.serve(served, main, old, bad)
 	fresh := func() *ownHub {
 		h := owned()
-		w.serve(h, main, old, bad)
+		maps.Copy(h.answers, served.answers)
 		h.answers[pullsOf+"x"], h.answers[pullsOf+"y"] = "[]", "[]"
 		return h
 	}
@@ -434,12 +455,12 @@ func TestOwnPush(t *testing.T) {
 
 	// What GitHub says of the branch's pull requests, and what it does not say.
 	push, deletion := w.push(server, map[string]string{x: good}), w.push(server, map[string]string{x: gitpush.None})
-	many := "[" + strings.Repeat(`{"draft":true},`, 99) + `{"draft":true}]`
+	many := "[" + strings.Repeat(`{"draft":true,"base":{"ref":"main"}},`, 99) + `{"draft":true,"base":{"ref":"main"}}]`
 	for name, c := range map[string]struct {
 		pulls string
 		ok    bool
 	}{
-		"a draft": {`[{"draft":true}]`, true}, "one that is ready": {`[{"draft":false}]`, false}, "a draft, then one that is ready": {`[{"draft":true},{"draft":false}]`, false},
+		"a draft": {`[{"draft":true,"base":{"ref":"main"}}]`, true}, "one that is ready": {`[{"draft":false}]`, false}, "a draft, then one that is ready": {`[{"draft":true},{"draft":false}]`, false},
 		"one that does not say": {`[{}]`, false}, "too many": {many, false}, "no answer": {"", false}, "no list": {`{"message":"x"}`, false},
 	} {
 		for what, body := range map[string]string{"a push": push, "a deletion": deletion} {
@@ -568,15 +589,223 @@ func TestOwnPages(t *testing.T) {
 	}
 }
 
-func TestWorkflows(t *testing.T) {
-	i := &Identity{InUse: fineToken, Upstreams: []Repo{{"me/app", "R_app"}, {"me/none", "R_n"}}}
-	h := owned()
-	h.answers["/repos/me/app/contents/.github/workflows"] = `[{"name":"ci.yml"}]`
-	if repos, err := i.Workflows(context.Background(), &http.Client{Transport: h}); err != nil || !slices.Equal(repos, []string{"me/app"}) {
-		t.Errorf("%v %v", repos, err)
+func TestTargets(t *testing.T) {
+	i := &Identity{InUse: fineToken, Upstreams: []Repo{{"me/app", "R_app"}}}
+	const flows = "/repos/me/app/contents/.github/workflows?ref="
+	for name, c := range map[string]struct {
+		bases  []string
+		change func(*ownHub)
+		want   Target
+	}{
+		"no list":                    {nil, func(h *ownHub) { h.answers[flows+"main"] = `[{"name":"ci.yml"}]` }, Target{"me/app", []string{"main"}, []string{"main"}}},
+		"no workflow":                {nil, nil, Target{"me/app", []string{"main"}, nil}},
+		"a list":                     {[]string{"main", "a/dev"}, func(h *ownHub) { h.answers[flows+"a%2Fdev"] = `[{"name":"ci.yml"}]` }, Target{"me/app", []string{"main", "a/dev"}, []string{"a/dev"}}},
+		"main is not in":             {[]string{"a/dev"}, func(h *ownHub) { h.answers[flows+"main"] = `[{"name":"ci.yml"}]` }, Target{"me/app", []string{"a/dev"}, []string{"main"}}},
+		"a branch that is not there": {[]string{"main", "next"}, nil, Target{}},
+		"another branch":             {[]string{"a/dev"}, func(h *ownHub) { h.answers["/repos/me/app/branches/a%2Fdev"] = `{"name":"dev"}` }, Target{}},
+		"no answer":                  {nil, func(h *ownHub) { h.status[flows+"main"] = 500 }, Target{}},
+		"no default branch":          {nil, func(h *ownHub) { h.answers["/repos/me/app"] = h.answers[ownRepo] }, Target{}},
+	} {
+		h := owned()
+		h.branches("main", "a/dev")
+		if c.change != nil {
+			c.change(h)
+		}
+		want := ownWant
+		if c.bases != nil {
+			want.Bases = map[string][]string{"Me/App": c.bases}
+		}
+		got, err := i.Targets(t.Context(), &http.Client{Transport: h}, want)
+		if c.want.Repo == "" {
+			if err == nil {
+				t.Errorf("%s: %v", name, got)
+			}
+			continue
+		}
+		if err != nil || len(got) != 1 || got[0].Repo != c.want.Repo || !slices.Equal(got[0].Into, c.want.Into) || !slices.Equal(got[0].Workflows, c.want.Workflows) {
+			t.Errorf("%s: %v %v", name, got, err)
+		}
 	}
-	h.status["/repos/me/app/contents/.github/workflows"] = 500
-	if _, err := i.Workflows(context.Background(), &http.Client{Transport: h}); err == nil {
-		t.Error("no answer passes for no workflow")
+}
+
+// The branches of the config: where pull requests go, and which guarded folder a push has.
+func TestOwnBases(t *testing.T) {
+	w := work{t, t.TempDir()}
+	w.git("init", "-q", "-b", "main")
+	main := w.commit(map[string]string{".github/workflows/ci.yml": "on: push"})
+	dev := w.commit(map[string]string{".github/workflows/dev.yml": "on: pull_request"})
+	forDev := w.commit(map[string]string{"a": "1"})
+	other := w.commit(map[string]string{".github/workflows/dev.yml": "on: push"})
+	w.git("checkout", "-q", main)
+	forMain := w.commit(map[string]string{"a": "2"})
+
+	const at, x = "/repos/me/app", "bot/dev-a1/x"
+	// fresh is GitHub with both branches, x on a commit, and what it says of x's pull requests.
+	served, root := owned(), map[string]string{}
+	w.serve(served, main, dev, forDev, forMain, other)
+	for _, one := range []string{main, dev, forDev, forMain, other} {
+		root[one] = w.git("rev-parse", one+"^{tree}")
+	}
+	fresh := func(on, pulls string) *ownHub {
+		h := owned()
+		maps.Copy(h.answers, served.answers)
+		for name, commit := range map[string]string{"dev": dev, x: on} {
+			h.answers[at+"/branches/"+url.PathEscape(name)] = `{"name":"` + name + `","commit":{"commit":{"tree":{"sha":"` + root[commit] + `"}}}}`
+		}
+		h.answers[pullsOf+"x"] = pulls
+		return h
+	}
+	says := func(what string, err error, want string) {
+		t.Helper()
+		if (err == nil) != (want == "") || err != nil && !strings.Contains(err.Error(), want) {
+			t.Errorf("%s: %v", what, err)
+		}
+	}
+	both := []string{"main", "dev"}
+	into := func(bases ...string) string {
+		all := make([]string, 0, len(bases))
+		for _, one := range bases {
+			all = append(all, `{"draft":true,"base":{"ref":"`+one+`"}}`)
+		}
+		return "[" + strings.Join(all, ",") + "]"
+	}
+	for name, c := range map[string]struct {
+		bases  []string
+		commit string
+		pulls  string
+		want   string
+	}{
+		"no list, from main":                {nil, forMain, "[]", ""},
+		"no list, from dev":                 {nil, forDev, "[]", ".github folder of main"},
+		"from main":                         {both, forMain, "[]", ""},
+		"from dev":                          {both, forDev, "[]", ""},
+		"from neither":                      {both, other, "[]", ".github folder of main or dev"},
+		"dev alone, from main":              {[]string{"dev"}, forMain, "[]", ".github folder of dev"},
+		"into dev, from dev":                {both, forDev, into("dev"), ""},
+		"into dev, from main":               {both, forMain, into("dev"), ".github folder of dev"},
+		"into both, which are not the same": {both, forDev, into("dev", "main"), ".github folder of main"},
+		"into a branch that is not in it":   {both, forDev, into("next"), "ask me"},
+		"into nobody knows what":            {both, forDev, `[{"draft":true}]`, "ask me"},
+		"a deletion, wherever it goes":      {both, gitpush.None, into("next"), ""},
+		"a deletion, of one that is ready":  {both, gitpush.None, `[{"draft":false,"base":{"ref":"dev"}}]`, "is ready"},
+	} {
+		_, _, err := ask(t, ownRules(t, fresh(main, c.pulls), c.bases...), "POST", "https://github.com/me/app.git/git-receive-pack", w.push([]string{main, dev}, map[string]string{x: c.commit}), "Content-Type", "application/x-git-receive-pack-request")
+		says("a push, "+name, err, c.want)
+	}
+	for name, c := range map[string]struct {
+		bases    []string
+		on, base string
+		want     string
+	}{
+		"no list, into main":          {nil, forMain, "main", ""},
+		"no list, into dev":           {nil, forDev, "dev", "into main only"},
+		"into main":                   {both, forMain, "main", ""},
+		"into dev":                    {both, forDev, "dev", ""},
+		"into the other one":          {both, forMain, "dev", ".github folder of dev"},
+		"dev alone, into main":        {[]string{"dev"}, forMain, "main", "into dev only"},
+		"another case":                {both, forDev, "Dev", "only"},
+		"half of its name":            {both, forDev, "heads/dev", "only"},
+		"main changed since the push": {nil, other, "main", ".github folder of main"},
+	} {
+		h := fresh(c.on, "[]")
+		_, _, err := ask(t, ownRules(t, h, c.bases...), "POST", api+at+"/pulls", `{"title":"t","head":"me:`+x+`","base":"`+c.base+`","draft":true}`)
+		says("REST, "+name, err, c.want)
+		_, _, err = ask(t, ownRules(t, h, c.bases...), "POST", api+"/graphql", `{"query":"mutation($i:X!){createPullRequest(input:$i){clientMutationId}}","variables":{"i":{"repositoryId":"R_app","headRepositoryId":"R_app","title":"t","draft":true,"headRefName":"`+x+`","baseRefName":"`+c.base+`"}}}`)
+		says("GraphQL, "+name, err, c.want)
+	}
+	// What GitHub does not say, and what was not read.
+	h := fresh(forMain, "[]")
+	h.answers[at] = strings.Replace(h.answers[at], `:"main"`, `:"bot/x"`, 1)
+	_, _, err := ask(t, ownRules(t, h), "POST", api+at+"/pulls", `{"title":"t","head":"`+x+`","base":"main","draft":true}`)
+	says("a default branch that a sandbox could delete", err, "does not read")
+	h = fresh(forMain, "[]")
+	h.answers[at+"/branches/next%2Frobot%2Fv2"] = strings.Replace(h.answers[at+"/branches/main"], `"main"`, `"next/robot/v2"`, 1)
+	_, _, err = ask(t, ownRules(t, h, "next/robot/v2"), "POST", api+at+"/pulls", `{"title":"t","head":"`+x+`","base":"next/robot/v2","draft":true}`)
+	says("a branch of mine that only looks like a sandbox's", err, "")
+	delete(h.answers, at+"/branches/"+url.PathEscape(x))
+	_, _, err = ask(t, ownRules(t, h, "next/robot/v2"), "POST", api+at+"/pulls", `{"title":"t","head":"`+x+`","base":"next/robot/v2","draft":true}`)
+	says("a head that is not there", err, "check that it exists")
+	r := httptest.NewRequestWithContext(t.Context(), "POST", api+at+"/pulls", nil)
+	if err := ownRules(t, h)["api.github.com"].Last(r, ""); err == nil {
+		t.Error("a pull request that was not read passes")
+	}
+	app := []Repo{{"me/app", "R_app"}}
+	for name, a := range map[string]Access{
+		"a sandbox's branch": {Own: true, Private: true, Bases: map[string][]string{"me/app": {"bot/dev-a1/x"}}},
+		"another repo":       {Own: true, Private: true, Bases: map[string][]string{"me/else": {"main"}}},
+		"no branch":          {Own: true, Private: true, Bases: map[string][]string{"me/app": {}}},
+		"the bot":            {Private: true, Bases: map[string][]string{"me/app": {"main"}}},
+	} {
+		a.Bot, a.Token, a.Branches, a.Upstreams, a.Forks, a.Client = "Me", func() string { return fineToken }, "bot/dev-a1/", app, app, &http.Client{}
+		if _, err := a.Rules(); err == nil {
+			t.Errorf("%s: it is taken", name)
+		}
+	}
+}
+
+// A pull request does not open while a push is on its way: GitHub would answer for the branch as it was before.
+func TestOwnOneAtATime(t *testing.T) {
+	const at = api + "/repos/me/app/pulls"
+	h := owned()
+	h.branches("main", "bot/dev-a1/x")
+	h.answers[pullsOf+"x"] = "[]"
+	all := ownRules(t, h)
+	begin := func(ctx context.Context, to, kind, body string) (*http.Request, *proxy.Rule, error) {
+		r := httptest.NewRequestWithContext(ctx, "POST", to, strings.NewReader(body))
+		r.Header.Set("Content-Type", kind)
+		rule := all[r.URL.Host]
+		if err := rule.Admit(r); err != nil {
+			t.Fatal(err)
+		}
+		asks, err := rule.Body(r, []byte(body))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return r, rule, rule.Last(r, asks)
+	}
+	w := work{t, t.TempDir()}
+	away := w.push(nil, map[string]string{"bot/dev-a1/x": gitpush.None})
+	push := func(ctx context.Context) (*http.Request, *proxy.Rule, error) {
+		return begin(ctx, "https://github.com/me/app.git/git-receive-pack", "application/x-git-receive-pack-request", away)
+	}
+	open := func(ctx context.Context) (*http.Request, *proxy.Rule, error) {
+		return begin(ctx, at, "application/json", `{"title":"t","head":"bot/dev-a1/x","base":"main","draft":true}`)
+	}
+	soon := func() context.Context {
+		ctx, end := context.WithTimeout(t.Context(), 50*time.Millisecond)
+		t.Cleanup(end)
+		return ctx
+	}
+	for name, two := range map[string][2]func(context.Context) (*http.Request, *proxy.Rule, error){"a push, then a pull request": {push, open}, "a pull request, then a push": {open, push}} {
+		first, rule, err := two[0](t.Context())
+		if err != nil {
+			t.Fatal(name, err)
+		}
+		late, its, err := two[1](soon())
+		if !errors.Is(err, context.DeadlineExceeded) {
+			t.Errorf("%s: the second one does not wait: %v", name, err)
+		}
+		its.Ended(late) // it frees nothing that is not its own
+		if _, _, err := two[1](soon()); !errors.Is(err, context.DeadlineExceeded) {
+			t.Errorf("%s: one that gave up frees the turn: %v", name, err)
+		}
+		rule.Ended(first)
+		rule.Ended(first)
+		next, its, err := two[1](t.Context())
+		if err != nil {
+			t.Errorf("%s: once it is over: %v", name, err)
+		}
+		its.Ended(next)
+	}
+	// Its sender leaves: GitHub can still be doing it.
+	ctx, leave := context.WithCancel(t.Context())
+	r, rule, err := push(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	leave()
+	rule.Ended(r)
+	if _, _, err := open(soon()); !errors.Is(err, context.DeadlineExceeded) {
+		t.Errorf("a push that its sender left is over at once: %v", err)
 	}
 }

@@ -834,18 +834,20 @@ func TestOwnAccount(t *testing.T) {
 	hub.Account, hub.Upstreams, hub.Private = "own", []string{"me/app"}, true
 	fine := "github" + "_pat_" + strings.Repeat("z", 60) // in parts, or it would look like a leak
 	l.takes[fine] = ""
-	app := `{"full_name":"me/app","node_id":"R_app","private":true,"owner":{"login":"me","type":"User"}}`
-	l.left = map[string]string{"/user": `{"login":"me","id":7}`, "/user/repos": "[" + app + "]", "/repos/me/app": app, "/repos/me/app/contents/.github/workflows": `[{"name":"ci.yml"}]`}
+	app := `{"full_name":"me/app","node_id":"R_app","private":true,"default_branch":"main","owner":{"login":"me","type":"User"}}`
+	hub.Bases = map[string][]string{"Me/App": {"main", "a/dev"}}
+	l.left = map[string]string{"/user": `{"login":"me","id":7}`, "/user/repos": "[" + app + "]", "/repos/me/app": app, "/repos/me/app/branches/main": `{"name":"main"}`, "/repos/me/app/branches/a/dev": `{"name":"a/dev"}`,
+		"/repos/me/app/contents/.github/workflows": `[{"name":"ci.yml"}]`}
 	l.closed403 = []string{"/actions/secrets", "/actions/runs", "/actions/permissions", "/hooks", "/keys", "/git/trees"}
 	l.Say = func(text string) {
 		if l.said = append(l.said, text); len(l.said) == 1 {
 			l.give(t, fine)
 		}
 	}
-	if err := l.hub(t); err != nil || len(l.said) != 3 || !l.i.Own {
+	if err := l.hub(t); err != nil || len(l.said) != 4 || !l.i.Own {
 		t.Fatalf("%v, %q", err, l.said)
 	}
-	for i, want := range [][]string{{"as yourself", "personal-access-tokens/new?name=", "these alone: me/app", "neither Workflows"}, {"GitHub: me"}, {"https://github.com/me/app/tree/HEAD/.github/workflows", "push to main without the proxy", "Workflow permissions"}} {
+	for i, want := range [][]string{{"as yourself", "personal-access-tokens/new?name=", "these alone: me/app", "neither Workflows"}, {"GitHub: me"}, {"these branches only:\n  me/app: main, a/dev"}, {"https://github.com/me/app/tree/main/.github/workflows\n  https://github.com/me/app/tree/a/dev/.github/workflows", "push to main without the proxy", "Workflow permissions"}} {
 		for _, one := range want {
 			if !strings.Contains(l.said[i], one) {
 				t.Errorf("no %q in %q", one, l.said[i])
@@ -857,7 +859,7 @@ func TestOwnAccount(t *testing.T) {
 		t.Errorf("%q", l.said)
 	}
 	text := string(instructions(l.c, nil, vm, l.i))
-	for _, want := range []string{"my own account, `me`", "--draft", "I mark it ready", "`.github` folder", "Never a label"} {
+	for _, want := range []string{"my own account, `me`", "--draft", "I mark it ready", "`.github` folder", "Never a label", "- `me/app`: pull requests go into `main` or `a/dev` only", "--base <branch>"} {
 		if !strings.Contains(text, want) {
 			t.Errorf("no %q in %s", want, text)
 		}

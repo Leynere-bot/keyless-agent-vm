@@ -124,30 +124,82 @@ func (a *account) tooMuch(ctx context.Context, repo string) error {
 	return refused("Workflows", err)
 }
 
-// Workflows gives those of the repos that hold any: a push or a pull request can start them, with what the agent wrote.
-func (i *Identity) Workflows(ctx context.Context, client *http.Client) (repos []string, err error) {
+// Target is where the pull requests of a sandbox go in a repo.
+type Target struct {
+	Repo      string
+	Into      []string // the branches
+	Workflows []string // the ones that hold any, and the repo's default branch, where a comment starts them
+}
+
+// Targets gives those of the repos of an owner's own account. The branches of the config must be there: a name with a mistake
+// would refuse all that the agent does.
+func (i *Identity) Targets(ctx context.Context, client *http.Client, want Want) ([]Target, error) {
 	a := newAccount(client, i.Token())
+	all := make([]Target, 0, len(i.Upstreams))
 	for _, r := range i.Upstreams {
-		var files []struct{}
-		_, err := a.read(ctx, "/repos/"+r.Name+"/contents/.github/workflows", &files)
-		var status *statusError
-		switch {
-		case errors.As(err, &status) && status.status == http.StatusNotFound:
-		case err != nil:
+		var whole struct {
+			Main string `json:"default_branch"`
+		}
+		if _, err := a.read(ctx, "/repos/"+r.Name, &whole); err != nil {
 			return nil, err
-		case len(files) > 0:
-			repos = append(repos, r.Name)
+		}
+		if whole.Main == "" {
+			return nil, fmt.Errorf("GitHub does not say which branch of %s is the default one", r.Name)
+		}
+		one := Target{Repo: r.Name, Into: listed(want.Bases, r.Name)}
+		for _, name := range one.Into {
+			var there struct {
+				Name string `json:"name"`
+			}
+			if _, err := a.read(ctx, "/repos/"+r.Name+"/branches/"+url.PathEscape(name), &there); err != nil || there.Name != name {
+				return nil, errors.Join(fmt.Errorf("identities.github.bases: %s has no branch %s, or GitHub does not say", r.Name, name), err)
+			}
+		}
+		look := one.Into
+		if len(one.Into) == 0 {
+			one.Into = []string{whole.Main}
+		}
+		if !slices.Contains(look, whole.Main) {
+			look = append([]string{whole.Main}, look...)
+		}
+		for _, name := range look {
+			var files []struct{}
+			_, err := a.read(ctx, "/repos/"+r.Name+"/contents/.github/workflows?ref="+url.QueryEscape(name), &files)
+			var status *statusError
+			switch {
+			case errors.As(err, &status) && status.status == http.StatusNotFound:
+			case err != nil:
+				return nil, err
+			case len(files) > 0:
+				one.Workflows = append(one.Workflows, name)
+			}
+		}
+		all = append(all, one)
+	}
+	return all, nil
+}
+
+// listed gives the branches that the config names for a repo, or none.
+func listed(bases map[string][]string, repo string) []string {
+	for name, branches := range bases {
+		if strings.EqualFold(name, repo) {
+			return branches
 		}
 	}
-	return repos, nil
+	return nil
 }
 
 // aim is what a push asks for, which only GitHub can say more of.
 type aim struct {
-	repo     string
-	branches []string
-	tips     []gitpush.Tip
+	repo   string
+	to     []gitpush.Command
+	tips   []gitpush.Tip
+	opened *opened // or the pull request to open
+	alone  bool    // it has the turn of rules.writes
 }
+
+// opened is a pull request that is asked for, from a branch of the sandbox.
+type opened struct{ head, base string }
 
 type aimKey struct{}
 
@@ -156,84 +208,179 @@ func aimOf(repo string, p *gitpush.Push) (*aim, error) {
 	if len(p.Commands) > maxTips {
 		return nil, fmt.Errorf("this sandbox pushes %d branches at most at a time", maxTips)
 	}
-	a := &aim{repo: repo}
-	for _, c := range p.Commands {
-		a.branches = append(a.branches, strings.TrimPrefix(c.Ref, "refs/heads/"))
-	}
+	a := &aim{repo: repo, to: p.Commands}
 	var err error
 	a.tips, err = p.Tips(maxPack, guarded)
 	return a, err
 }
 
-// lastOwnPush refuses a push to a branch whose pull request is ready, and one that changes what GitHub runs.
-func (g *rules) lastOwnPush(ctx context.Context) error {
+// leftFor is how long a request keeps its turn once its sender left it: GitHub can still be doing what it asked.
+const leftFor = 30 * time.Second
+
+// waitAlone has a push, or the opening of a pull request, wait for the end of the one before: GitHub would answer the questions
+// of each as if the other was not on its way, and the sandbox chooses when it sends them.
+func (g *rules) waitAlone(ctx context.Context) error {
 	a, _ := ctx.Value(aimKey{}).(*aim)
 	if a == nil {
-		return errors.New("this push was not read")
+		return errors.New("this request was not read")
 	}
-	if len(a.tips) > 0 {
-		if err := g.sameFolder(ctx, a); err != nil {
-			return err
-		}
+	select {
+	case g.writes <- struct{}{}:
+		a.alone = true
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
 	}
-	for _, name := range a.branches { // at the end: its answer is true for a moment only
-		if err := g.drafts(ctx, a.repo, name); err != nil {
-			return err
-		}
-	}
-	return nil
 }
 
-// sameFolder refuses a branch whose last commit has another guarded folder than the main branch.
-func (g *rules) sameFolder(ctx context.Context, a *aim) error {
-	main, theirs, err := g.mainFolder(ctx, a.repo)
-	if err != nil {
-		return err
+// ended gives the turn to the next one.
+func (g *rules) ended(r *http.Request) {
+	a, _ := r.Context().Value(aimKey{}).(*aim)
+	if a == nil || !a.alone {
+		return
 	}
-	for _, tip := range a.tips {
-		its := tip.Entries
-		if !tip.Read {
-			if its, err = g.folderOf(ctx, a.repo, tip); err != nil {
+	a.alone = false
+	if r.Context().Err() != nil {
+		time.AfterFunc(g.leftFor, func() { <-g.writes })
+		return
+	}
+	<-g.writes
+}
+
+// lastOwnPush refuses a push to a branch whose pull request is ready, and one that changes what GitHub runs.
+func (g *rules) lastOwnPush(ctx context.Context) error {
+	a := ctx.Value(aimKey{}).(*aim) // waitAlone looked
+	var bases []string
+	its, theirs := map[string][]string{}, map[string][]string{} // the guarded folder of each last commit, and of each base
+	if len(a.tips) > 0 {
+		var err error
+		if bases, err = g.bases(ctx, a.repo); err != nil {
+			return err
+		}
+		for _, base := range bases {
+			if theirs[base], err = g.folderAt(ctx, a.repo, base); err != nil {
 				return err
 			}
 		}
-		if !slices.Equal(its, theirs) {
-			return fmt.Errorf("the last commit of a branch must have the %s folder of %s as it is now: only my own session changes it. If %s changed since, merge it into the branch, then push again", guarded, main, main)
+	}
+	for _, tip := range a.tips {
+		its[tip.Commit] = tip.Entries
+		if !tip.Read {
+			var err error
+			if its[tip.Commit], err = g.folderOf(ctx, a.repo, tip); err != nil {
+				return err
+			}
+		}
+	}
+	for _, c := range a.to { // at the end: what GitHub says of a pull request is true for a moment only
+		into, err := g.drafts(ctx, a.repo, strings.TrimPrefix(c.Ref, "refs/heads/"))
+		if err != nil {
+			return err
+		}
+		if c.New == gitpush.None {
+			continue
+		}
+		same := func(base string) bool {
+			folder, ok := theirs[base]
+			return ok && slices.Equal(its[c.New], folder)
+		}
+		switch {
+		case len(into) == 0 && !slices.ContainsFunc(bases, same):
+			return errFolder(strings.Join(bases, " or "))
+		case len(into) > 0:
+			for _, base := range into {
+				if _, ok := theirs[base]; !ok {
+					return fmt.Errorf("the pull request of this branch goes into %q, and those of this sandbox go into %s only: ask me", base, strings.Join(bases, " or "))
+				}
+				if !same(base) {
+					return errFolder(base)
+				}
+			}
 		}
 	}
 	return nil
 }
 
-// drafts refuses a branch with an open pull request that is not a draft: its owner marked it ready, and merges what they read.
-func (g *rules) drafts(ctx context.Context, repo, name string) error {
-	var pulls []struct {
-		Draft *bool `json:"draft"`
+func errFolder(base string) error {
+	return fmt.Errorf("the last commit of a branch must have the %s folder of %s as it is now: only my own session changes it. If %s changed since, merge it into the branch, then push again", guarded, base, base)
+}
+
+// aimPull keeps what a pull request asks for, for lastOwnPull.
+func (g *rules) aimPull(r *http.Request, repo, head, base string) {
+	if _, name, ok := strings.Cut(head, ":"); ok {
+		head = name
 	}
-	if err := g.ask(ctx, "/repos/"+repo+"/pulls?state=open&per_page="+strconv.Itoa(perPage)+"&head="+url.QueryEscape(g.Bot+":"+name), &pulls); err != nil {
+	*r = *r.WithContext(context.WithValue(r.Context(), aimKey{}, &aim{repo: repo, opened: &opened{head, base}}))
+}
+
+// lastOwnPull refuses a pull request into a branch that the config does not name, and one that would change what GitHub runs
+// there: that branch can have changed since the push, and a push does not say where its branch goes.
+func (g *rules) lastOwnPull(ctx context.Context) error {
+	a := ctx.Value(aimKey{}).(*aim) // waitAlone looked
+	bases, err := g.bases(ctx, a.repo)
+	if err != nil {
 		return err
 	}
+	if !slices.Contains(bases, a.opened.base) {
+		return fmt.Errorf("on this repo, this sandbox opens pull requests into %s only, by its name alone: ask me for another branch", strings.Join(bases, " or "))
+	}
+	theirs, err := g.folderAt(ctx, a.repo, a.opened.base)
+	if err != nil {
+		return err
+	}
+	its, err := g.folderAt(ctx, a.repo, a.opened.head)
+	if err != nil {
+		return err
+	}
+	if !slices.Equal(its, theirs) {
+		return errFolder(a.opened.base)
+	}
+	return nil
+}
+
+// drafts gives the branches that the open pull requests of a branch go into, and refuses one that is not a draft: its owner
+// marked it ready, and merges what they read.
+func (g *rules) drafts(ctx context.Context, repo, name string) (into []string, err error) {
+	var pulls []struct {
+		Draft *bool `json:"draft"`
+		Base  struct {
+			Ref string `json:"ref"`
+		} `json:"base"`
+	}
+	if err := g.ask(ctx, "/repos/"+repo+"/pulls?state=open&per_page="+strconv.Itoa(perPage)+"&head="+url.QueryEscape(g.Bot+":"+name), &pulls); err != nil {
+		return nil, err
+	}
 	if len(pulls) == perPage { // there can be more
-		return errors.New("too many pull requests are open from this branch to look at each")
+		return nil, errors.New("too many pull requests are open from this branch to look at each")
 	}
 	for _, p := range pulls {
 		if p.Draft == nil || !*p.Draft {
-			return errors.New("the pull request of this branch is ready, so it does not change any more: ask me to turn it back into a draft")
+			return nil, errors.New("the pull request of this branch is ready, so it does not change any more: ask me to turn it back into a draft")
 		}
+		into = append(into, p.Base.Ref)
 	}
-	return nil
+	return into, nil
 }
 
-// mainFolder gives the name of a repo's main branch, and what it has now under the guarded name.
-func (g *rules) mainFolder(ctx context.Context, repo string) (name string, entries []string, err error) {
+// bases gives the branches of a repo that pull requests go into: those of the config, or its default branch.
+func (g *rules) bases(ctx context.Context, repo string) ([]string, error) {
+	if all := listed(g.Bases, repo); len(all) > 0 {
+		return all, nil
+	}
 	var whole struct {
 		Main string `json:"default_branch"`
 	}
 	if err := g.ask(ctx, "/repos/"+repo, &whole); err != nil {
-		return "", nil, err
+		return nil, err
 	}
-	if !branch.MatchString(whole.Main) {
-		return "", nil, errors.New("the main branch of this repo has a name that this version does not read")
+	if !ownBase(whole.Main) {
+		return nil, errors.New("the main branch of this repo has a name that this version does not read")
 	}
+	return []string{whole.Main}, nil
+}
+
+// folderAt gives what a branch has now under the guarded name.
+func (g *rules) folderAt(ctx context.Context, repo, name string) ([]string, error) {
 	var last struct {
 		Name   string `json:"name"`
 		Commit struct {
@@ -244,14 +391,13 @@ func (g *rules) mainFolder(ctx context.Context, repo string) (name string, entri
 			} `json:"commit"`
 		} `json:"commit"`
 	}
-	if err := g.ask(ctx, "/repos/"+repo+"/branches/"+url.PathEscape(whole.Main), &last); err != nil {
-		return "", nil, err
+	if err := g.ask(ctx, "/repos/"+repo+"/branches/"+url.PathEscape(name), &last); err != nil {
+		return nil, err
 	}
-	if last.Name != whole.Main {
-		return "", nil, errors.New("GitHub answers for another branch than the main one")
+	if last.Name != name {
+		return nil, errors.New("GitHub answers for another branch")
 	}
-	entries, err = g.entries(ctx, repo, last.Commit.Commit.Tree.ID)
-	return whole.Main, entries, err
+	return g.entries(ctx, repo, last.Commit.Commit.Tree.ID)
 }
 
 // folderOf asks GitHub for what a push does not hold, since the server has it.
