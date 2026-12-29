@@ -181,7 +181,9 @@ func TestRealSandbox(t *testing.T) {
 			t.Error(err)
 		}
 	}()
-	if err := r.Create(t.Context(), vm, sized(2, "2G", "25G")); err != nil {
+	c := sized(2, "2G", "15G")
+	c.Resources.System = "10G"
+	if err := r.Create(t.Context(), vm, c); err != nil {
 		t.Fatal(err)
 	}
 	if got := r.sh(t, "curl -sS -m 10 http://example.com/way"); got != "from the proxy" {
@@ -193,6 +195,9 @@ func TestRealSandbox(t *testing.T) {
 	noWayOut(t, r)
 	if got := strings.Fields(r.sh(t, "df -BM --output=size /var/lib/docker | tail -1")); len(got) != 1 || !strings.HasPrefix(got[0], "4") && !strings.HasPrefix(got[0], "5") {
 		t.Errorf("Docker's disk is %q, not about 5 GB", got)
+	}
+	if got := strings.TrimSpace(r.sh(t, "df -BG --output=size / | tail -1")); got != "10G" && got != "9G" {
+		t.Errorf("the system's disk is %q, not about 10 GB", got)
 	}
 	r.sh(t, "df -h /; nproc; free -m; id")
 

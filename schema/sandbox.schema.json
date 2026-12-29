@@ -21,7 +21,14 @@
       "properties": {
         "cpus": { "type": "integer", "minimum": 1, "maximum": 64 },
         "memory": { "$ref": "#/$defs/size" },
-        "disk": { "$ref": "#/$defs/size" }
+        "disk": {
+          "description": "The system's disk and Docker's together.",
+          "$ref": "#/$defs/size"
+        },
+        "system": {
+          "description": "The part of disk for repos, tools and what else is added to the system. The rest is Docker's. 8G at least, less than disk, and 20G if it is left out.",
+          "$ref": "#/$defs/size"
+        }
       }
     },
     "agents": {

@@ -3,11 +3,12 @@
 version: 1
 name: dev
 runtime: docker-sandboxes
-# For Docker work (k3d, kind). For an agent alone, 3G of memory and 21G of disk are enough.
+# For Docker work (k3d, kind). For an agent alone, 3G of memory and 11G of disk should be enough, with system: 10G.
 resources:
   cpus: 2
   memory: 6G
   disk: 30G
+  # system: 10G  # the part of disk for the system, repos and tools: 20G without this line. Docker has the rest
 agents:
   claude-code: {}
   # claude-code:

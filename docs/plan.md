@@ -203,7 +203,7 @@ Sketch, settled in F4 ([the schema](../schema/sandbox.schema.json), [an example]
 version: 1
 name: dev
 runtime: docker-sandboxes       # multipass and cloud VMs later
-resources: { cpus: 2, memory: 6G, disk: 30G }   # Docker work (k3d, kind); agent only: 3G, 21G (Size and host)
+resources: { cpus: 2, memory: 6G, disk: 30G }   # Docker work (k3d, kind); agent only: 3G, 21G, or less with system (Size and host)
 agents:                         # only these are installed; codex later
   claude-code:
     config: <folder on my machine>   # optional: my setup for this agent (Agents' setup)
@@ -282,11 +282,11 @@ Estimates of 2026-12-19 from what runs inside. Measured in F1 on a 2 GB sandbox:
 
 | Profile | vCPU | RAM | Disk |
 |---|---|---|---|
-| Agent only (chat, web, git, small repos) | 2 | 2–3 GB | 21 GB, the least the runtime takes: 20 GB for the system, the rest for Docker |
+| Agent only (chat, web, git, small repos) | 2 | 2–3 GB | 21 GB. An estimate, not tried at work: 11 GB with `system: 10G` |
 | With Docker work (k3d, kind, Molecule) | 2–4 | 6 GB | 30–40 GB |
 
 - **RAM**: Ubuntu and Docker idle, about 0.5 GB; Claude Code, a few hundred MB per session, and remote control runs several; a k3d or kind cluster, 0.5 to 1 GB; builds spike higher.
-- **Disk**: the system about 3 GB, the tools mise installs about 2 GB, Docker images and a build cache that keeps growing. The VM's disk grows as it is used, but the space must be free on the host.
+- **Disk**: `disk` is the size of the sandbox's two disks together, `system` the part that is not Docker's: 20 GB if left out, 8 GB at least ([ADR 0001](adr/0001-runtime.md)). Neither changes after `create`, and `sbx`'s image seems to come on top, once for all the sandboxes. Inside: the tools mise installs about 2 GB, Docker images and a build cache that keeps growing. The VM's disk grows as it is used, but the space must be free on the host.
 - **The proxy**: one Go binary of about 15 MB; it decrypts all the sandbox's HTTPS, a few tens of MB of RAM and little CPU at an agent's pace, a little more while it unpacks a `git push`. It runs with both runtimes.
 - **Several sandboxes**: each running one adds its full size; a stopped one keeps only its disk.
 
@@ -294,7 +294,7 @@ Estimates of 2026-12-19 from what runs inside. Measured in F1 on a 2 GB sandbox:
 - a 64-bit CPU with virtualization on in the firmware (VT-x or AMD-V), or Apple Silicon for Docker Sandboxes on macOS;
 - Windows 11 (Home included, F1) with the Windows Hypervisor Platform for Docker Sandboxes or Multipass 1.17's default driver; macOS 14+; Linux with KVM;
 - RAM: 8 GB for one agent-only sandbox, 16 GB for one with Docker work, 24 to 32 GB for two of those side by side; WSL2 or Docker Desktop running at the same time takes its own share;
-- an SSD with 21 to 40 GB free per sandbox, on the system drive or another one if the runtime can store its VMs there (Multipass can; Docker Sandboxes documents no setting for it on Windows, F1);
+- an SSD with 21 to 40 GB free per sandbox, less with a smaller `system`, on the system drive or another one if the runtime can store its VMs there (Multipass can; Docker Sandboxes documents no setting for it on Windows, F1);
 - admin rights once, to turn on the hypervisor, install, and with Multipass set the restricted network's firewall rule; a separate standard account for the CLI, used in its own session ([Isolation](#isolation));
 - not a VM itself: a cloud desktop or a work VM rarely allows a VM inside; there, the cloud runtime ([Later](#later));
 - accounts: a paid Claude plan (remote control): for now an organization account I am allowed to use, a personal Pro or Max account later (D14); and, with Docker Sandboxes, a free Docker account made for this use; with identities, a GitHub bot account, the CLI's Bitwarden account with an authenticator app, and an `age` key pair for the transcripts.

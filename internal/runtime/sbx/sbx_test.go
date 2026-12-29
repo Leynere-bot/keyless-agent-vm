@@ -24,6 +24,13 @@ const vm = "kav-test-0a1b2c3d"
 
 var password = strings.Repeat("0123456789abcdef", 2)
 
+// split is a sandbox that says how much of its disk is the system's.
+func split(disk, system string) *config.Sandbox {
+	c := sized(1, "1G", disk)
+	c.Resources.System = system
+	return c
+}
+
 func sized(cpus int, memory, disk string) *config.Sandbox {
 	return &config.Sandbox{Name: "test", Resources: config.Resources{CPUs: cpus, Memory: memory, Disk: disk}}
 }
@@ -130,8 +137,8 @@ func TestContract(t *testing.T) {
 	if w.VMs["not-mine"] == nil {
 		t.Error("another VM was deleted")
 	}
-	if w.Docker != "5g" {
-		t.Errorf("Docker's disk: %q", w.Docker)
+	if w.System != "" || w.Docker != "5g" {
+		t.Errorf("the system's disk: %q, Docker's: %q", w.System, w.Docker)
 	}
 	url := "http://kav:" + password + "@host.docker.internal:8099"
 	if want := []string{"HTTP_PROXY=" + url, "HTTPS_PROXY=" + url, "http_proxy=" + url, "https_proxy=" + url}; !slices.Equal(w.Env, want) {
@@ -170,6 +177,25 @@ func TestPasswordFileIsDeleted(t *testing.T) {
 	}
 	if err := r.Delete(t.Context(), vm); err != nil || len(left()) > 0 {
 		t.Errorf("left after destroy: %q, %v", left(), err)
+	}
+}
+
+// The sizes are those of the config, whatever my machine has in its own variables.
+func TestDisks(t *testing.T) {
+	t.Setenv("DOCKER_SANDBOXES_ROOT_SIZE", "99g")
+	t.Setenv("DOCKER_SANDBOXES_DOCKER_SIZE", "99g")
+	for _, c := range []struct{ disk, system, wantSystem, wantDocker string }{
+		{"30G", "", "", "10g"}, // sbx gives 20 GB
+		{"18G", "10G", "10g", "8g"},
+		{"9G", "8G", "8g", "1g"},
+	} {
+		r, dir := stand(t)
+		if err := r.Create(t.Context(), vm, split(c.disk, c.system)); err != nil {
+			t.Fatal(err)
+		}
+		if w := loadWorld(dir); w.System != c.wantSystem || w.Docker != c.wantDocker {
+			t.Errorf("disk %s, system %q: the system has %q and Docker %q", c.disk, c.system, w.System, w.Docker)
+		}
 	}
 }
 
@@ -282,6 +308,8 @@ func TestCheckRefuses(t *testing.T) {
 		"a model's provider":  {func(w *world) { w.Settings["model.providers"] = map[string]any{"a": "b"} }, good, "model.providers"},
 		"sbx failing":         {func(w *world) { w.Fail = "settings" }, good, "it failed"},
 		"no room for Docker":  {nil, sized(1, "1G", "20G"), "resources.disk"},
+		"a system too small":  {nil, split("30G", "7G"), "resources.system"},
+		"all for the system":  {nil, split("10G", "10G"), "resources.disk"},
 		"too much memory":     {nil, sized(1, "9999G", "30G"), "resources.memory"},
 		"too many processors": {nil, sized(goruntime.NumCPU()+1, "1G", "30G"), "resources.cpus"},
 	} {
