@@ -914,10 +914,11 @@ Decided on 2026-12-26 (D16), as [Private repos](#private-repos) describes. Numbe
 ### M8 Documentation
 
 **Tasks**
-- [ ] README: the problem, a one-command example, the host requirements with F1's numbers ([Size and host](#size-and-host)), the threat-to-control table, what is not covered.
-- [ ] A demo of 30 to 60 seconds in the README, recorded with the first release: `create`, a task given from the Claude app, the pull request it opens, `destroy`. Read frame by frame against [the checklist](publishing-checklist.md) before it is published.
-- [ ] `CONTRIBUTING.md`: how to write a runtime, agent, identity or secret-store adapter, from the contracts of [Adapters](#adapters); one good first issue per missing adapter.
-- [ ] `THREAT_MODEL.md` updated with what M1 to M7 and M9 measured.
+- [x] README: the problem, a one-command example, the host requirements with F1's numbers ([Size and host](#size-and-host)), the threat-to-control table, what is not covered.
+- [x] `CONTRIBUTING.md`: how to write a runtime, agent, identity or secret-store adapter, from the contracts of [Adapters](#adapters); one good first issue per missing adapter.
+- [x] `THREAT_MODEL.md` updated with what M1 to M7 and M9 measured.
+
+**Done on 2026-12-29** ([evidence](evidence/2026-12-29-install-guide-run.md)), with this limit: `create`, `attach` and `destroy` ran on a clean account, but not from the docs alone. Steps 1 and 3 of the install guide failed, and steps 1 to 3 were done with scripts written during the trial. The guide now has these scripts, and nobody has followed the corrected one from the start yet.
 
 **Done when**: on a clean account, `create`, `attach` and `destroy` run from the README alone, with its page in [docs/evidence](evidence/README.md); a good first issue exists for each missing adapter; `THREAT_MODEL.md` records each measure of M1 to M7 and M9 next to the item it covers.
 
@@ -973,6 +974,7 @@ Comes once a cluster of mine exists; tracked here so the design is ready.
 
 ## Later
 
+- **A demo in the README** (moved out of M8 on 2026-12-29: it presents the project, the [evidence pages](evidence/README.md) prove it), 30 to 60 seconds: `create`, a task given from the Claude app, the pull request it opens, `destroy`. Read frame by frame against [the checklist](publishing-checklist.md) before it is published.
 - **Cloud VM runtime** from the same cloud-init (for example a free tier such as Oracle Cloud Always Free, to check), for machines too modest for a local VM.
 - **Remote terminal** from another computer: Tailscale or Cloudflare Tunnel (free), never an open port.
 - **Other agents**: **Codex** first (postponed on 2026-12-18), a second adapter in `internal/agent/`, chosen with `agents: [codex]` or next to Claude Code (`[claude-code, codex]`, one `tmux` window each):

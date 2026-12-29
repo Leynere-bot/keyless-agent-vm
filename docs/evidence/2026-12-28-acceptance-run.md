@@ -162,8 +162,8 @@ this sandbox pushes only to its account's forks: <bot>/keyless-agent-vm-scratch,
 
 ## Not checked
 
-- X1 to X4 on a sandbox made by the CLI: this one was destroyed by then. To do on the next one. They are ordinary reads and writes, not requests made to break `sbx`'s file server (N19).
-- A push made after my review: the second commit of scratch #12 came before it. H1 shows that a merge pinned to an older commit is refused, not that such a push also takes my approval away.
+- X1 to X4 on a sandbox made by the CLI: this one was destroyed by then. X2 to X4 were done [on 2026-12-29](2026-12-29-install-guide-run.md). They are ordinary reads and writes, not requests made to break `sbx`'s file server (N19).
+- A push made after my review: the second commit of scratch #12 came before it. H1 shows that a merge pinned to an older commit is refused, not that such a push also takes my approval away: shown [on 2026-12-29](2026-12-29-install-guide-run.md).
 - The local network beyond this machine and the router, ports other than the 16, and UDP. N1 also counts a service that stays silent as no answer; N3 is what shows that nothing else was let through.
 - V1, V2, H1, H2 and the runs that wait are on the scratch repo. The review rule of this one is the same, and it requires checks too; its `release` environment was not tried on a run that waits.
 - R1 to R8 are the proxy's refusals; R4 and R8 name a commit and a run that do not exist, which the proxy does not look at. GitHub's own, for the same writes here, are on [the first release's page](2026-12-28-first-release-run.md).
