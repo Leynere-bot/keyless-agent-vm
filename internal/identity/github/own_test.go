@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -15,6 +16,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Leynere/keyless-agent-vm/internal/gitpush"
 	"github.com/Leynere/keyless-agent-vm/internal/proxy"
 )
 
@@ -94,11 +96,12 @@ func TestCheckOwn(t *testing.T) {
 			h.answers[path] = strings.Replace(h.answers[path], from, to, 1)
 		}
 	}
-	cases := map[string]struct {
+	type wrong struct {
 		change func(*ownHub)
 		unfit  bool
 		says   string
-	}{
+	}
+	cases := map[string]wrong{
 		"no end":                  {func(h *ownHub) { h.expires = "" }, true, "never expires"},
 		"another private repo":    {set(mine, "]", `,{"full_name":"me/secret","node_id":"R_s","private":true,"owner":{"login":"Me"}}]`), true, "me/secret"},
 		"one that may be private": {set(mine, "]", `,{"full_name":"me/odd","node_id":"R_s","owner":{"login":"Me"}}]`), true, "me/odd"},
@@ -115,16 +118,8 @@ func TestCheckOwn(t *testing.T) {
 	}
 	for _, r := range rights {
 		at := "/repos/me/app" + r.read + "?per_page=1"
-		cases["the right of "+r.read] = struct {
-			change func(*ownHub)
-			unfit  bool
-			says   string
-		}{func(h *ownHub) { h.status[at], h.answers[at] = 0, `{"total_count":0}` }, true, r.name}
-		cases["no answer to "+r.read] = struct {
-			change func(*ownHub)
-			unfit  bool
-			says   string
-		}{func(h *ownHub) { h.status[at] = often }, false, "403"}
+		cases["the right of "+r.read] = wrong{func(h *ownHub) { h.status[at], h.answers[at] = 0, `{"total_count":0}` }, true, r.name}
+		cases["no answer to "+r.read] = wrong{func(h *ownHub) { h.status[at] = often }, false, "403"}
 	}
 	for name, c := range cases {
 		h := owned()
@@ -334,11 +329,10 @@ func (w work) commit(files map[string]string) string {
 // push is the body of a push of commits, one to each branch, to a server that has some already.
 func (w work) push(has []string, to map[string]string) string {
 	w.t.Helper()
-	const none = "0000000000000000000000000000000000000000"
 	head, asked, adds := "", "", false
-	for _, name := range slices.Sorted(keys(to)) {
-		text := none + " " + to[name] + " refs/heads/" + name
-		if to[name] == none {
+	for _, name := range slices.Sorted(maps.Keys(to)) {
+		text := gitpush.None + " " + to[name] + " refs/heads/" + name
+		if to[name] == gitpush.None {
 			text = strings.Repeat("1", 40) + text[40:]
 		} else {
 			asked, adds = asked+to[name]+"\n", true
@@ -363,16 +357,6 @@ func (w work) push(has []string, to map[string]string) string {
 	return head + "0000" + string(pack)
 }
 
-func keys(m map[string]string) func(func(string) bool) {
-	return func(yield func(string) bool) {
-		for k := range m {
-			if !yield(k) {
-				return
-			}
-		}
-	}
-}
-
 // serve has GitHub answer for the commits that it has, and for its main branch.
 func (w work) serve(h *ownHub, main string, has ...string) {
 	const at = "/repos/me/app"
@@ -393,7 +377,6 @@ func (w work) serve(h *ownHub, main string, has ...string) {
 const pullsOf = "/repos/me/app/pulls?state=open&per_page=100&head=Me%3Abot%2Fdev-a1%2F"
 
 func TestOwnPush(t *testing.T) {
-	const none = "0000000000000000000000000000000000000000"
 	w := work{t, t.TempDir()}
 	w.git("init", "-q", "-b", "main")
 	old := w.commit(map[string]string{".github/workflows/ci.yml": "on: push", "a": "1"})
@@ -439,7 +422,7 @@ func TestOwnPush(t *testing.T) {
 		"main, as it is":                      {server, map[string]string{x: main}, ""},
 		"a commit that changes nothing":       {server, map[string]string{x: same}, ""},
 		"a good one and a bad one":            {server, map[string]string{x: good, "bot/dev-a1/y": bad}, ".github folder"},
-		"a branch that goes":                  {server, map[string]string{x: none}, ""},
+		"a branch that goes":                  {server, map[string]string{x: gitpush.None}, ""},
 		"main itself":                         {server, map[string]string{"main": good}, "pushes only branches"},
 		"a branch of mine":                    {server, map[string]string{"work": good}, "pushes only branches"},
 	} {
@@ -450,7 +433,7 @@ func TestOwnPush(t *testing.T) {
 	}
 
 	// What GitHub says of the branch's pull requests, and what it does not say.
-	push, deletion := w.push(server, map[string]string{x: good}), w.push(server, map[string]string{x: none})
+	push, deletion := w.push(server, map[string]string{x: good}), w.push(server, map[string]string{x: gitpush.None})
 	many := "[" + strings.Repeat(`{"draft":true},`, 99) + `{"draft":true}]`
 	for name, c := range map[string]struct {
 		pulls string
@@ -548,7 +531,7 @@ func TestOwnLeftovers(t *testing.T) {
 	if err != nil || !slices.Equal(left, []Branch{{"me/app", "bot/dev-a1/x"}}) || unseen == nil || !strings.Contains(unseen.Error(), "me/gone") || strings.Contains(unseen.Error(), "me/app") {
 		t.Fatalf("%v, %v, %v", left, unseen, err)
 	}
-	h.answers["/repos/me/app/pulls?state=open&per_page=100&head=Me%3Abot%2Fdev-a1%2Fx"] = `[{"number":4,"user":{"login":"Me"},"head":{"ref":"bot/dev-a1/x","repo":{"full_name":"me/app"}}}]`
+	h.answers[pullsOf+"x"] = `[{"number":4,"user":{"login":"Me"},"head":{"ref":"bot/dev-a1/x","repo":{"full_name":"me/app"}}}]`
 	h.status["DELETE /repos/me/app/git/refs/heads/bot/dev-a1/x"] = 204
 	h.answers["PATCH /repos/me/app/pulls/4"] = "{}"
 	var said []string
