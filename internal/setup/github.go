@@ -144,10 +144,14 @@ func (s *Setup) sayWorkflows(ctx context.Context, held *github.Identity) error {
 	if err != nil {
 		return fmt.Errorf("the workflows of the repos: %w", err)
 	}
-	if len(repos) > 0 {
-		s.Say("These repos have workflows. One that starts on a push, or on a draft pull request, runs what the agent wrote, with open internet, the secrets that it names and a token of GitHub's: with write, that code can push to main without the proxy. So check that the token only reads, on each repo's page Settings, Actions, General, under \"Workflow permissions\", and that no such workflow asks for more. One that starts on a comment or an issue, and an App that obeys them, takes the agent for you. Look at when each one starts:\n  https://github.com/" +
-			strings.Join(repos, "/tree/HEAD/.github/workflows\n  https://github.com/") + "/tree/HEAD/.github/workflows")
+	if len(repos) == 0 {
+		return nil
 	}
+	text := "These repos have workflows. One that starts on a push, or on a draft pull request, runs what the agent wrote, with open internet, the secrets that it names and a token of GitHub's: with write, that code can push to main without the proxy. So check that the token only reads, on each repo's page Settings, Actions, General, under \"Workflow permissions\", and that no such workflow asks for more. One that starts on a comment or an issue, and an App that obeys them, takes the agent for you. Look at when each one starts:"
+	for _, repo := range repos {
+		text += "\n  https://github.com/" + repo + "/tree/HEAD/.github/workflows"
+	}
+	s.Say(text)
 	return nil
 }
 
@@ -392,10 +396,11 @@ func (s *Setup) Purge(ctx context.Context, vm string, taking func() error) error
 	}
 	where, whose := "the bot's forks", "the bot"
 	if held.Own {
-		where, whose = "the repos of its config", "your account, for these repos,"
+		names := make([]string, len(held.Forks))
 		for i, r := range held.Forks {
-			where += []string{": ", ", "}[min(i, 1)] + r.Name
+			names[i] = r.Name
 		}
+		where, whose = "the repos of its config: "+strings.Join(names, ", "), "your account, for these repos,"
 	}
 	if err := taking(); err != nil {
 		return err
