@@ -546,7 +546,7 @@ func ownRules(say func(string, ...any), held *github.Identity, branches string, 
 		}
 		say("- `%s`: pull requests go into %s only. Start your branch from the one that it goes into.", up.Name, into)
 	}
-	say("- Push only branches named `%s<topic>`, to the repo itself: `git push origin HEAD:refs/heads/%s<topic>`. Work that is on no remote counts as lost when this sandbox is destroyed.", branches, branches)
+	say("- Push only branches named `%s<topic>`, to the repo itself: `git push origin HEAD:refs/heads/%s<topic>`. Do not continue a branch that this sandbox did not make, unless I ask for it. Work that is on no remote counts as lost when this sandbox is destroyed.", branches, branches)
 	say("- Open a pull request as a draft: `gh pr create --draft --repo <repo> --base <branch> --head %s<topic>`. I mark it ready and merge it. Once it is ready, its branch and its text do not change any more: ask me to turn it back into a draft.", branches)
 	say("- Nothing you push changes the `.github` folder: the last commit of a branch has the one of the branch that its pull request goes into, as it is now. When that one changed, merge it into yours. For a change there, give me the text of the file.")
 	say("- The other writes go through the REST API. To comment: `gh api repos/<repo>/issues/<number>/comments -f body=…`. To create an issue: `gh api repos/<repo>/issues -f title=… -f body=…`. To edit one: `gh api -X PATCH repos/<repo>/issues/<number>`, with `title`, `body` or, for an issue only, `state`. Never a label.")
