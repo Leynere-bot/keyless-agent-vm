@@ -6,39 +6,51 @@ For Windows 11, Home included. macOS and Linux are meant to work, but nobody has
 
 **Two Windows accounts.** The CLI and its proxy read what an agent writes, so they run under an account of their own, which holds none of your files or keys. Below, **your account** is the one you work in, and **`kavm`** the new one. Switch between them from the Start menu or with Ctrl+Alt+Del, never with `runas`: programs of the same desktop can read each other's keyboard and clipboard.
 
+**Steps 1 to 3 are three scripts**, because a long block pasted in a terminal can stop halfway without a word. For each one: `notepad "$HOME\step1.ps1"` (then `step2`, `step3`) in PowerShell, paste the block, save, and run the file with the line given under it. A script that ends with anything else than the word it announces can be run again.
+
 ## 1. Prepare the machine
 
 In your account, install [GitHub's CLI](https://cli.github.com), which checks the release in step 2: `winget install GitHub.cli`. No login is needed.
 
-Then open a PowerShell window as an administrator, with no profile: Windows+R, `powershell -NoProfile`, then Ctrl+Shift+Enter. First, the new account's password, alone, so that nothing else is pasted in it:
+Then `step1.ps1`, with your account's name in its first line. If the name has an accent, save the file with the encoding "UTF-8 with BOM" (Save as): PowerShell reads it wrong otherwise.
 
 ```powershell
-$password = Read-Host -AsSecureString 'A password for kavm'
-```
-
-Then the rest. Put your account's name in the first line (`whoami` gives it, after the `\`):
-
-```powershell
-$me = 'YOUR-ACCOUNT'
+$me = 'YOUR-ACCOUNT'   # what whoami prints, after the \
 $cli = 'kavm'
+$ErrorActionPreference = 'Stop'
+$who = [Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()
+if (-not $who.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) { throw 'Not an administrator window: nothing was done' }
+if ($me -eq 'YOUR-ACCOUNT') { throw 'Put the name of your account in the first line: nothing was done' }
+function Set-Rights { icacls.exe @args; if ($LASTEXITCODE -ne 0) { throw "icacls failed on $($args[0])" } }
 
 # The VMs' hypervisor. Windows may ask to restart: do it once step 2 is done.
-Enable-WindowsOptionalFeature -Online -FeatureName HypervisorPlatform -All -NoRestart
+$hypervisor = Enable-WindowsOptionalFeature -Online -FeatureName HypervisorPlatform -All -NoRestart
 
 # The CLI's account: a standard one, in the group of the machine's users.
-New-LocalUser $cli -Password $password -PasswordNeverExpires
-Add-LocalGroupMember -SID 'S-1-5-32-545' -Member $cli
+if (-not (Get-LocalUser $cli -ErrorAction SilentlyContinue)) {
+  New-LocalUser $cli -Password (Read-Host -AsSecureString "A password for $cli") -PasswordNeverExpires
+}
+if (-not (Get-LocalGroupMember -SID 'S-1-5-32-545' | Where-Object Name -like "*\$cli")) {
+  Add-LocalGroupMember -SID 'S-1-5-32-545' -Member $cli
+}
 
 # The four folders that the two accounts share, each one way.
 $root = 'C:\kavm'
-'configs', 'inbox', 'handover', 'quarantine' | ForEach-Object { New-Item -ItemType Directory "$root\$_" } | Out-Null
-icacls $root /inheritance:r /grant:r '*S-1-5-18:(OI)(CI)F' '*S-1-5-32-544:(OI)(CI)F' "${me}:(RX)" "${cli}:(RX)"
-icacls "$root\configs" /grant:r "${me}:(OI)(CI)M" "${cli}:(OI)(CI)RX"
+'configs', 'inbox', 'handover', 'quarantine' | ForEach-Object { New-Item -ItemType Directory -Force "$root\$_" } | Out-Null
+Set-Rights $root /inheritance:r /grant:r '*S-1-5-18:(OI)(CI)F' '*S-1-5-32-544:(OI)(CI)F' "${me}:(RX)" "${cli}:(RX)"
+Set-Rights "$root\configs" /grant:r "${me}:(OI)(CI)M" "${cli}:(OI)(CI)RX"
 foreach ($folder in 'inbox', 'handover') {
-  icacls "$root\$folder" /grant:r "${me}:(OI)(CI)M" "${cli}:(RX)"
-  icacls "$root\$folder" /grant "${cli}:(OI)(IO)(GR,DE)"
+  Set-Rights "$root\$folder" /grant:r "${me}:(OI)(CI)M" "${cli}:(RX)"
+  Set-Rights "$root\$folder" /grant "${cli}:(OI)(IO)(GR,DE)"
 }
-icacls "$root\quarantine" /grant:r "${me}:(OI)(CI)RX" "${cli}:(OI)(CI)M"
+Set-Rights "$root\quarantine" /grant:r "${me}:(OI)(CI)RX" "${cli}:(OI)(CI)M"
+"DONE. Restart needed: $($hypervisor.RestartNeeded)"
+```
+
+Run it as an administrator, with no profile: Windows+R, paste this line, then Ctrl+Shift+Enter. Its path is the one that `"$HOME\step1.ps1"` had: `echo $HOME` prints the folder. It asks for the new account's password, and must end with `DONE`.
+
+```text
+powershell -NoProfile -NoExit -ExecutionPolicy Bypass -File "C:\Users\YOUR-ACCOUNT\step1.ps1"
 ```
 
 | Folder | You | `kavm` | What goes there |
@@ -54,7 +66,7 @@ Keep the account's name short. With a long profile path, `sbx` goes through a li
 
 ## 2. Install the CLI
 
-In the same window. The file is checked where it will stay, in a folder that `kavm` cannot change:
+`step2.ps1`, run with the same line and its own name. The program is checked where it will stay, in a folder that `kavm` cannot change:
 
 ```powershell
 $tag = 'v0.1.0'
@@ -67,57 +79,67 @@ $global:LASTEXITCODE = 1   # so that a check that does not run is no success
 gh attestation verify "$dir\new.exe" --bundle "$dir\attestation.jsonl" --repo Leynere/keyless-agent-vm `
   --signer-workflow Leynere/keyless-agent-vm/.github/workflows/release.yml `
   --source-ref "refs/tags/$tag" --deny-self-hosted-runners
-if ($LASTEXITCODE -eq 0) { Move-Item -Force "$dir\new.exe" "$dir\keyless-agent-vm.exe"; 'INSTALLED' }
+if ($LASTEXITCODE -eq 0) { Move-Item -Force -ErrorAction Stop "$dir\new.exe" "$dir\keyless-agent-vm.exe"; 'INSTALLED' }
 else { Remove-Item "$dir\new.exe"; 'REFUSED: nothing is installed' }
 ```
 
-It must end with `INSTALLED`. If `gh` is not found, open a new administrator window and run this step again. Restart the machine if step 1 asked for it.
+It must end with `INSTALLED`. If `gh` is not found, run it again in a new window. Restart the machine if step 1 asked for it.
 
 ## 3. Prepare Docker Sandboxes
 
-Sign in to Windows as **`kavm`**, and open an ordinary PowerShell window. In a new account, `winget` can take a few minutes to be there.
+Sign in to Windows as **`kavm`**, open this page there, and make `step3.ps1` in an ordinary PowerShell window:
 
 ```powershell
-winget install -h Docker.sbx --version 0.57.0
-winget pin add Docker.sbx
+if ($env:USERNAME -ne 'kavm') { 'Sign in as kavm first: nothing was done'; return }
+function Use-NewPath { $env:Path = [Environment]::GetEnvironmentVariable('Path', 'Machine') + ';' + [Environment]::GetEnvironmentVariable('Path', 'User') }
+
+# In a new account, winget can take a few minutes to be there.
+while (-not (Get-Command winget -ErrorAction SilentlyContinue)) { 'Waiting for winget'; Start-Sleep 10; Use-NewPath }
+Use-NewPath
+if (-not (Get-Command sbx -ErrorAction SilentlyContinue)) {
+  winget install -h Docker.sbx --version 0.57.0
+  # When another account of the machine has it, winget takes it for installed here too, and looks for an update.
+  if ($LASTEXITCODE -in -1978335189, -1978335135) { winget install -h Docker.sbx --version 0.57.0 --force }
+  winget pin add Docker.sbx
+  Use-NewPath
+}
+if (-not (Get-Command sbx -ErrorAction SilentlyContinue)) { 'FAILED: sbx is not installed'; return }
+if ("$(& sbx version)" -notlike '*v0.57.0*') { 'FAILED: this is another version of sbx'; return }
+
 [Environment]::SetEnvironmentVariable('KEYLESS_AGENT_VM_CONFIGS', 'C:\kavm\configs', 'User')
 $path = [Environment]::GetEnvironmentVariable('Path', 'User')
-[Environment]::SetEnvironmentVariable('Path', "$path;C:\Program Files\keyless-agent-vm", 'User')
+if ("$path" -notlike '*\keyless-agent-vm*') { [Environment]::SetEnvironmentVariable('Path', "$path;C:\Program Files\keyless-agent-vm", 'User') }
+
+$steps = @(
+  @('login'),                          # with the Docker account made for this
+  @('policy', 'init', 'deny-all'),     # a VM reaches nothing by default
+  @('settings', 'set', 'browser.enabled', 'false'),
+  @('settings', 'set', 'model.server.enabled', 'false'),
+  @('settings', 'set', 'skills.defaultMode', 'off'),
+  @('settings', 'set', 'ssh.agentForwardingEnabled', 'false'),
+  @('settings', 'set', 'telemetry.disabled', 'true'),
+  @('daemon', 'restart')
+)
+foreach ($s in $steps) {
+  "== sbx $s"
+  & sbx @s
+  # The policy is set once: a second time, sbx may refuse. The CLI checks it at each start.
+  if ($LASTEXITCODE -ne 0 -and $s[0] -ne 'policy') { "FAILED at sbx $s"; return }
+}
+'DONE'
 ```
 
-Close the window, open another one, then:
+It must end with `DONE`:
 
 ```powershell
-sbx login                                           # with the Docker account made for this
-sbx policy init deny-all                            # a VM reaches nothing by default
-sbx settings set browser.enabled false
-sbx settings set model.server.enabled false
-sbx settings set skills.defaultMode off
-sbx settings set ssh.agentForwardingEnabled false
-sbx settings set telemetry.disabled true
-sbx daemon restart
+powershell -ExecutionPolicy Bypass -File "$HOME\step3.ps1"
 ```
 
 The version is fixed on purpose: `sbx` changes often, and each new version can open a new way to your machine. The CLI refuses another one. It also checks other settings, which are right when `sbx` is installed: if one was changed, it names it.
 
 ## 4. Write the settings
 
-In **your account**. First, the key that encrypts what the agents wrote before a sandbox is destroyed, made with [age](https://age-encryption.org) 1.4 or later:
-
-```powershell
-winget install FiloSottile.age
-```
-
-In another window, so that it is found:
-
-```powershell
-age-keygen -o "$HOME\kavm-age-key.txt"
-age-keygen -y "$HOME\kavm-age-key.txt" | Set-Clipboard   # the public key, about 2000 characters
-```
-
-Move the private key, `kavm-age-key.txt`, to your password manager: `kavm` never needs it.
-
-Then two files. Make them with `notepad C:\kavm\configs\settings.yaml`, and so on: saved from Notepad's own window, a file can get `.txt` at the end of its name. `C:\kavm\configs\settings.yaml`:
+In **your account**. First, `notepad C:\kavm\configs\settings.yaml`, which asks to make the file (saved from Notepad's own window, it can get `.txt` at the end of its name):
 
 ```yaml
 version: 1
@@ -130,11 +152,26 @@ folders:
   quarantine: C:/kavm/quarantine
 ```
 
-`C:\kavm\configs\values.txt` holds the **forbidden values**, one on each line: what must never leave a sandbox, such as your domain, a server's address or a client's name. At least one, of 4 characters or more, with no space in it. When a sandbox sends one, its network stops until you run `resume`. What it says to Claude is not searched.
+Then the key that encrypts what the agents wrote before a sandbox is destroyed, made with [age](https://age-encryption.org) 1.4 or later:
+
+```powershell
+winget install FiloSottile.age
+```
+
+It must say that it is installed. In a new window, so that it is found:
+
+```powershell
+age-keygen -o "$HOME\kavm-age-key.txt"
+age-keygen -y "$HOME\kavm-age-key.txt" | Set-Clipboard   # the public key, about 2000 characters
+```
+
+Paste the public key in `settings.yaml`, in place of the capitals. Move the private key, `kavm-age-key.txt`, to your password manager: `kavm` never needs it.
+
+`notepad C:\kavm\configs\values.txt` holds the **forbidden values**, one on each line: what must never leave a sandbox, such as your domain, a server's address or a client's name. At least one, of 4 characters or more, with no space in it. When a sandbox sends one, its network stops until you run `resume`. What it says to Claude is not searched.
 
 ## 5. Make the sandbox
 
-Still in your account, `C:\kavm\configs\dev.yaml`:
+Still in your account, `notepad C:\kavm\configs\dev.yaml`:
 
 ```yaml
 version: 1
@@ -153,7 +190,7 @@ network:
 
 A folder of your own setup for the agent, or a file of instructions, can be added later (`agents.claude-code.config`, `instructions`). Keep both in `C:\kavm\configs`, never in the quarantine: the CLI copies them into the sandbox at each start, wherever they are.
 
-Then, as **`kavm`**:
+Then, as **`kavm`**, in a new window:
 
 ```powershell
 keyless-agent-vm check C:\kavm\configs\settings.yaml C:\kavm\configs\dev.yaml
@@ -166,7 +203,7 @@ keyless-agent-vm create dev
 2. Sign in, and copy the code that the page gives.
 3. Save it alone in `C:\kavm\handover\sign-in-dev.txt`. The CLI takes it from there, and deletes the file.
 
-`create` ends with `dev: created`. The sandbox is now in the Claude app, on the web and on the phone: give it a task there.
+`create` ends with `dev: created`. The sandbox is now in the Claude app, on the web and on the phone, in its Code part and under its name, `dev`: give it a task there. If you do not see it, check that the app uses the Claude account that you signed in with.
 
 ## 6. Use it, then end it
 
@@ -180,7 +217,7 @@ keyless-agent-vm destroy dev    # signs it out of Claude, then deletes it
 ```
 
 - **Leave the `kavm` session open** while a sandbox works: switch user, never sign out. The proxy runs in it.
-- **`destroy` refuses** while work in `~/work` is not pushed. It then collects the transcripts, encrypted, in the quarantine. To read one, take the private key back for a moment, run `age -d -i kavm-age-key.txt -o transcript.txt <file>`, and open the result in Notepad. Never print it in a terminal: an agent wrote it, and some characters are orders there.
+- **`destroy` refuses** while a git repo in `~/work` holds work that is not pushed. A file outside a repo, or one that git ignores, is deleted without a word: take it out first, with `cp out`. It then collects the transcripts, encrypted, in the quarantine. To read one, take the private key back for a moment, run `age -d -i kavm-age-key.txt -o transcript.txt <file>`, and open the result in Notepad. Never print it in a terminal: an agent wrote it, and some characters are orders there.
 - **After a restart of the machine**, `start dev`.
 - **When something fails**, the message says what to do. `list` shows what is left, and `destroy` can always be run again.
 
