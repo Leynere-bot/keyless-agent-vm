@@ -3,6 +3,7 @@ package github
 import (
 	"bufio"
 	"bytes"
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -85,6 +86,9 @@ func (g *rules) errPush() error {
 	for i, f := range g.Forks {
 		names[i] = f.Name
 	}
+	if g.Own {
+		return fmt.Errorf("this sandbox pushes only to the repos it works on: %s", strings.Join(names, ", "))
+	}
 	return fmt.Errorf("this sandbox pushes only to its account's forks: %s", strings.Join(names, ", "))
 }
 
@@ -107,7 +111,8 @@ func unpack(r *http.Request) proxy.Unpack {
 
 // judgePush refuses a push that changes anything but this sandbox's own branches.
 func (g *rules) judgePush(r *http.Request, body []byte) (string, error) {
-	if _, asked := gitPath(r); asked != push {
+	repo, asked := gitPath(r)
+	if asked != push {
 		return "", nil
 	}
 	p, err := gitpush.Read(body)
@@ -130,6 +135,13 @@ func (g *rules) judgePush(r *http.Request, body []byte) (string, error) {
 	if more := len(p.Commands) - len(asks); more > 0 {
 		asks = append(asks, strconv.Itoa(more)+" more")
 	}
+	if g.Own {
+		aims, err := aimOf(repo, p)
+		if err != nil {
+			return strings.Join(asks, ", "), err
+		}
+		*r = *r.WithContext(context.WithValue(r.Context(), aimKey{}, aims))
+	}
 	return strings.Join(asks, ", "), nil
 }
 
@@ -137,7 +149,15 @@ func (g *rules) lastPush(r *http.Request, _ string) error {
 	if _, asked := gitPath(r); asked != push {
 		return nil
 	}
-	return g.stillNow(r.Context())
+	if g.Own {
+		if err := g.waitAlone(r.Context()); err != nil {
+			return err
+		}
+	}
+	if err := g.stillNow(r.Context()); err != nil || !g.Own {
+		return err
+	}
+	return g.lastOwnPush(r.Context())
 }
 
 // refusalGit says why a push is refused as a git server does: git shows nothing of any other answer.

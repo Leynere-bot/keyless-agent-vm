@@ -5,6 +5,7 @@ import (
 	"encoding/json/v2"
 	"errors"
 	"fmt"
+	"net/http"
 	"regexp"
 	"slices"
 	"strings"
@@ -22,6 +23,17 @@ var instead = map[string]string{
 	"deleteIssueComment": "gh api -X DELETE repos/<upstream>/issues/comments/<id>",
 }
 
+// insteadOwn is the same with its owner's account.
+var insteadOwn = map[string]string{
+	"addComment":         "gh api repos/<repo>/issues/<number>/comments -f body=…",
+	"updateIssueComment": "gh api -X PATCH repos/<repo>/issues/comments/<id> -f body=…",
+	"createIssue":        "gh api repos/<repo>/issues -f title=… -f body=…",
+	"updateIssue":        "gh api -X PATCH repos/<repo>/issues/<number> -f title=… -f body=…",
+	"closeIssue":         "gh api -X PATCH repos/<repo>/issues/<number> -f state=closed",
+	"reopenIssue":        "gh api -X PATCH repos/<repo>/issues/<number> -f state=open",
+	"updatePullRequest":  "gh api -X PATCH repos/<repo>/issues/<number> -f title=… -f body=…",
+}
+
 // GitHub's reader and this one can disagree on where a comment or a string ends, and so on what is only text: the words
 // below count wherever they are.
 var (
@@ -31,7 +43,7 @@ var (
 
 // judgeGraph lets queries through, since the bot reads only what is public and the private repos of the config, and one
 // mutation: createPullRequest, alone, from a branch of this sandbox to an upstream.
-func (g *rules) judgeGraph(body []byte) (string, error) {
+func (g *rules) judgeGraph(r *http.Request, body []byte) (string, error) {
 	all, err := fields(body, "query", "variables", "operationName")
 	if err != nil {
 		return "", err
@@ -77,12 +89,16 @@ func (g *rules) judgeGraph(body []byte) (string, error) {
 		return asks, errors.New("a mutation is alone in its document here, and not in a fragment")
 	}
 	if one.Name != "createPullRequest" {
-		if rest := instead[one.Name]; rest != "" {
+		words := instead
+		if g.Own {
+			words = insteadOwn
+		}
+		if rest := words[one.Name]; rest != "" {
 			return asks, fmt.Errorf("%s does not pass here, use the REST API: %s", one.Name, rest)
 		}
-		return asks, fmt.Errorf("no other mutation than createPullRequest passes here. %w", errWrite)
+		return asks, fmt.Errorf("no other mutation than createPullRequest passes here. %w", g.errWrite())
 	}
-	return asks, g.judgePull(one, all["variables"])
+	return asks, g.judgePull(r, one, all["variables"])
 }
 
 // roots names the fields at the root of a document: not its own name, which its sender chooses.
@@ -102,7 +118,7 @@ func roots(set ast.SelectionSet) string {
 	return strings.Join(names, ", ")
 }
 
-func (g *rules) judgePull(f *ast.Field, variables jsontext.Value) error {
+func (g *rules) judgePull(r *http.Request, f *ast.Field, variables jsontext.Value) error {
 	vars := map[string]any{}
 	if len(variables) > 0 && variables.Kind() != 'n' {
 		if json.Unmarshal(variables, &vars) != nil { // GitHub may also read a string that holds JSON
@@ -123,12 +139,23 @@ func (g *rules) judgePull(f *ast.Field, variables jsontext.Value) error {
 		}
 	}
 	id, _ := input["repositoryId"].(string)
-	if id == "" || !slices.ContainsFunc(g.Upstreams, func(r Repo) bool { return r.ID == id }) {
+	at := slices.IndexFunc(g.Upstreams, func(r Repo) bool { return r.ID == id })
+	if id == "" || at < 0 {
 		return errors.New("this sandbox opens pull requests only on the upstreams of its config")
 	}
+	if draft, _ := input["draft"].(bool); g.Own && !draft {
+		return errDraft
+	}
 	head, _ := input["headRefName"].(string)
+	if g.Own {
+		base, _ := input["baseRefName"].(string)
+		if !ownBase(base) {
+			return errBase
+		}
+		g.aimPull(r, g.Upstreams[at].Name, head, base)
+	}
 	if from := input["headRepositoryId"]; from != nil {
-		if !slices.ContainsFunc(g.Forks, func(r Repo) bool { return r.ID == from }) {
+		if !slices.ContainsFunc(g.Forks, func(r Repo) bool { return r.ID == from }) || g.Own && from != id {
 			return g.errHead()
 		}
 		if g.ownBranch(head) {

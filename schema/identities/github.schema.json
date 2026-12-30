@@ -5,7 +5,10 @@
   "additionalProperties": false,
   "required": ["account", "repos"],
   "properties": {
-    "account": { "enum": ["bot"] },
+    "account": {
+      "description": "bot: a second account, with no role on the upstreams, which works from its forks. own: your own account, which works in the upstreams themselves, on private repos of that account only (private: true).",
+      "enum": ["bot", "own"]
+    },
     "repos": {
       "description": "The only repos this sandbox reaches with its token. The upstreams and the bot's forks of them count as listed.",
       "$ref": "#/$defs/repos"
@@ -15,9 +18,25 @@
       "$ref": "#/$defs/repos"
     },
     "private": {
-      "description": "true when the upstreams are private repos, all of one organization, where the bot is an outside collaborator with the Read role. The network is then closed but for network.read.",
+      "description": "true when the upstreams are private repos, all of one organization, where the bot is an outside collaborator with the Read role, or all of your account with account: own. The network is then closed but for network.read.",
       "type": "boolean",
       "default": false
+    },
+    "bases": {
+      "description": "With account: own, the only branches that the sandbox's pull requests go into, by upstream (OWNER/REPO: [main, dev]). An upstream with no entry has its default branch alone; an entry replaces it.",
+      "type": "object",
+      "minProperties": 1,
+      "additionalProperties": {
+        "type": "array",
+        "minItems": 1,
+        "maxItems": 10,
+        "uniqueItems": true,
+        "items": {
+          "type": "string",
+          "maxLength": 200,
+          "pattern": "^[\\p{L}\\p{N}_#+=@,-][\\p{L}\\p{N}_#+=@,.-]*(/[\\p{L}\\p{N}_#+=@,-][\\p{L}\\p{N}_#+=@,.-]*)*$"
+        }
+      }
     }
   },
   "anyOf": [

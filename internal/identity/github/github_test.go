@@ -90,6 +90,7 @@ func ask(t testing.TB, rules map[string]*proxy.Rule, method, to, body string, he
 	if method == http.MethodGet || method == http.MethodHead {
 		return r, "", nil
 	}
+	defer func() { rule.Ended(r) }()
 	asks, err := rule.Body(r, []byte(body))
 	if err == nil {
 		err = rule.Last(r, asks)

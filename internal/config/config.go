@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"maps"
 	"path/filepath"
 	"regexp"
 	"runtime"
@@ -87,8 +88,13 @@ type GitHub struct {
 	Account   string   `json:"account"`
 	Repos     []string `json:"repos"`
 	Upstreams []string `json:"upstreams"`
-	Private   bool     `json:"private"` // the upstreams, all of one organization
+	Private   bool     `json:"private"` // the upstreams, all of one owner
+	// Bases are the branches that pull requests go into, by upstream. One with no entry has its default branch.
+	Bases map[string][]string `json:"bases,omitempty"`
 }
+
+// Own says that the sandbox works with its owner's account.
+func (g *GitHub) Own() bool { return g.Account == "own" }
 
 // Days is a duration written as "30d".
 type Days time.Duration
@@ -172,12 +178,43 @@ func ParseSandbox(r io.Reader, name string) (*Sandbox, error) {
 	if s.Network.Read != nil && s.Network.Mode == "open" {
 		return nil, errors.New("network.read: it lists the only hosts that are read, and network.mode: open lets everything through")
 	}
+	if g := s.Identities.GitHub; g != nil && g.Own() && !g.Private {
+		return nil, errors.New("identities.github.account: own works on private repos only, with private: true")
+	}
 	if g := s.Identities.GitHub; g != nil && g.Private {
 		if err := closed(g, s.Network); err != nil {
 			return nil, fmt.Errorf("identities.github.private: %w", err)
 		}
 	}
+	if g := s.Identities.GitHub; g != nil && len(g.Bases) > 0 {
+		if err := g.checkBases(); err != nil {
+			return nil, fmt.Errorf("identities.github.bases: %w", err)
+		}
+	}
 	return s, nil
+}
+
+// ofSandbox finds a branch of a sandbox, however its name starts.
+var ofSandbox = regexp.MustCompile(`(?i)(^|/)bot/|^refs/`)
+
+func (g *GitHub) checkBases() error {
+	if !g.Own() {
+		return errors.New("it is for account: own")
+	}
+	seen := map[string]bool{}
+	for _, repo := range slices.Sorted(maps.Keys(g.Bases)) {
+		low := strings.ToLower(repo)
+		if seen[low] || !slices.ContainsFunc(g.Upstreams, func(up string) bool { return strings.EqualFold(up, repo) }) {
+			return fmt.Errorf("%s is not one of the upstreams, or is there twice", repo)
+		}
+		seen[low] = true
+		for _, name := range g.Bases[repo] {
+			if ofSandbox.MatchString(name) {
+				return fmt.Errorf("%s: a branch is given by its name alone, and never one of a sandbox (bot/…), which could delete it", name)
+			}
+		}
+	}
+	return nil
 }
 
 // closed refuses what would let the code of private repos out (docs/plan.md, "Private repos").
@@ -188,6 +225,9 @@ func closed(g *GitHub, n Network) error {
 	org, _, _ := strings.Cut(g.Upstreams[0], "/")
 	for _, up := range g.Upstreams {
 		if owner, _, _ := strings.Cut(up, "/"); !strings.EqualFold(owner, org) {
+			if g.Own() {
+				return errors.New("with account: own, the upstreams all belong to that account")
+			}
 			return errors.New("the private upstreams of a sandbox belong to one organization")
 		}
 	}

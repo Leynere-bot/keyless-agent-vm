@@ -54,6 +54,10 @@ type Access struct {
 	Client    *http.Client
 	// Private says that the upstreams are. No other repo is then read, and no answer holds a login to one of them.
 	Private bool
+	// Own says that Bot is the sandbox's owner: its branches are in the upstreams, which Forks names too.
+	Own bool
+	// Bases are the branches that pull requests go into with Own, for the upstreams where it is not the default one alone.
+	Bases map[string][]string
 	// Again checks what the token opens once more while the sandbox runs, or is nil: an owner can raise the bot's role on a
 	// private repo, or make it public, without the bot accepting anything.
 	Again func(context.Context) error
@@ -75,6 +79,9 @@ type rules struct {
 	known map[string]bool // what GitHub answered yes to: an author, which does not change, and a repo that is public
 
 	held chan struct{} // the answers read whole at one time
+
+	writes  chan struct{} // held by the one push, or pull request to open, that is on its way: see waitAlone
+	leftFor time.Duration
 
 	turn    chan struct{} // held by the one request that has Again asked
 	asked   time.Time     // when it last was
@@ -145,6 +152,17 @@ func (a Access) Rules() (map[string]*proxy.Rule, error) {
 		if owner, _, _ := strings.Cut(f.Name, "/"); !strings.EqualFold(owner, a.Bot) {
 			return nil, fmt.Errorf("%s is not a fork of the bot's", f.Name)
 		}
+		if a.Own && !slices.Contains(a.Upstreams, f) {
+			return nil, fmt.Errorf("%s is no upstream, and there is no fork with this account", f.Name)
+		}
+	}
+	if a.Own && !a.Private {
+		return nil, errors.New("with its owner's account, a sandbox works on private repos only")
+	}
+	for repo, all := range a.Bases {
+		if !a.Own || !named(a.Upstreams, repo) || len(all) == 0 || slices.ContainsFunc(all, func(name string) bool { return !ownBase(name) }) {
+			return nil, fmt.Errorf("the branches of %s that pull requests go into cannot be used", repo)
+		}
 	}
 	a.Repos = names
 	client := *a.Client
@@ -152,10 +170,10 @@ func (a Access) Rules() (map[string]*proxy.Rule, error) {
 	if client.Timeout == 0 {
 		client.Timeout = 30 * time.Second
 	}
-	g := &rules{Access: a, client: &client, known: map[string]bool{}, held: make(chan struct{}, 16), turn: make(chan struct{}, 1), now: time.Now}
+	g := &rules{Access: a, client: &client, known: map[string]bool{}, held: make(chan struct{}, 16), turn: make(chan struct{}, 1), writes: make(chan struct{}, 1), leftFor: leftFor, now: time.Now}
 	all := map[string]*proxy.Rule{
-		apiHost: {Admit: g.admitAPI, Body: g.judgeAPI, Last: g.lastAPI, Refusal: refusalAPI, LogPath: true},
-		webHost: {Admit: g.admitGit, Body: g.judgePush, Last: g.lastPush, Parts: unpack, Answer: answerPush, Refusal: refusalGit, LogPath: true},
+		apiHost: {Admit: g.admitAPI, Body: g.judgeAPI, Last: g.lastAPI, Ended: g.ended, Refusal: refusalAPI, LogPath: true},
+		webHost: {Admit: g.admitGit, Body: g.judgePush, Last: g.lastPush, Ended: g.ended, Parts: unpack, Answer: answerPush, Refusal: refusalGit, LogPath: true},
 	}
 	if a.Private {
 		all[apiHost].Answer = g.withoutTokens
@@ -188,6 +206,9 @@ func (g *rules) ownBranch(name string) bool {
 // ownHead says whether the head of a pull request, "<login>:<branch>", is a branch of this sandbox in the bot's fork.
 func (g *rules) ownHead(head string) bool {
 	login, name, ok := strings.Cut(head, ":")
+	if g.Own && !ok { // in the repo itself, a branch goes by its name alone
+		return g.ownBranch(head)
+	}
 	return ok && strings.EqualFold(login, g.Bot) && g.ownBranch(name)
 }
 

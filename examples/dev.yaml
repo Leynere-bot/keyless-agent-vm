@@ -25,6 +25,8 @@ identities:
   github:
     account: bot
     repos: []
+    # account: own  # instead: your own account, on private repos of it only (docs/own-account.md)
     # private: true  # the upstreams are private repos of one organization: network.read is then required
+    # bases: { OWNER/NAME: [main, dev] }  # with account: own, where its pull requests go; without it, the default branch
     upstreams:
       - OWNER/REPO

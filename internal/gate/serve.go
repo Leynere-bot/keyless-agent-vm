@@ -97,7 +97,7 @@ func ordersOf(c *config.Sandbox) orders { return orders{c.Agents, c.Network, c.I
 
 // Wanted is what the config of a sandbox asks of its GitHub identity.
 func Wanted(g *config.GitHub) github.Want {
-	return github.Want{Repos: g.Repos, Upstreams: g.Upstreams, Private: g.Private}
+	return github.Want{Repos: g.Repos, Upstreams: g.Upstreams, Private: g.Private, Own: g.Own(), Bases: g.Bases}
 }
 
 func (c orders) private() bool { return c.Identities.GitHub != nil && c.Identities.GitHub.Private }

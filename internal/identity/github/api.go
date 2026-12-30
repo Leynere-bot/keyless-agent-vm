@@ -29,6 +29,17 @@ var errWrite = errors.New("this is not a write that this sandbox may do on GitHu
 	"on an upstream (POST /repos/<upstream>/pulls), comment on its own pull requests there (POST /repos/<upstream>/issues/<number>/comments), " +
 	"and edit or delete its own comments")
 
+var errOwnWrite = errors.New("this is not a write that this sandbox may do on GitHub: it can push its own branches with git, open a draft pull request from them " +
+	"(POST /repos/<repo>/pulls), comment (POST /repos/<repo>/issues/<number>/comments), edit a comment, and create or edit an issue " +
+	"(POST /repos/<repo>/issues, PATCH /repos/<repo>/issues/<number>). Merging, marking ready, reviews, labels, tags and releases are mine")
+
+func (g *rules) errWrite() error {
+	if g.Own {
+		return errOwnWrite
+	}
+	return errWrite
+}
+
 // The writes, as their paths read them.
 type write int
 
@@ -39,6 +50,8 @@ const (
 	comment
 	edit   // of a comment
 	remove // of a comment
+	issue  // a new one
+	change // of an issue, or of a pull request's text
 )
 
 // writeOf says which write of the list a request is, and on which repo and which pull request or comment.
@@ -56,6 +69,10 @@ func writeOf(r *http.Request) (w write, repo, id string) {
 		return pull, repo, ""
 	case r.Method == http.MethodPost && len(rest) == 3 && rest[0] == "issues" && number.MatchString(rest[1]) && rest[2] == "comments":
 		return comment, repo, rest[1]
+	case r.Method == http.MethodPost && len(rest) == 1 && rest[0] == "issues":
+		return issue, repo, ""
+	case r.Method == http.MethodPatch && len(rest) == 2 && rest[0] == "issues" && number.MatchString(rest[1]):
+		return change, repo, rest[1]
 	case len(rest) == 3 && rest[0] == "issues" && rest[1] == "comments" && number.MatchString(rest[2]):
 		switch r.Method {
 		case http.MethodPatch:
@@ -93,20 +110,24 @@ func (g *rules) admitAPI(r *http.Request) error {
 		return nil
 	}
 	what, repo, id := writeOf(r)
-	if what == none || what != graph && !g.upstream(repo) {
-		return errWrite
+	if what == none || what != graph && !g.upstream(repo) || (what == issue || what == change) && !g.Own {
+		return g.errWrite()
+	}
+	if what == remove && g.Own { // it cannot tell its comments from its owner's, and GitHub keeps nothing of one that is deleted
+		return errors.New("this sandbox deletes no comment: edit it")
 	}
 	if r.URL.RawQuery != "" {
 		return errors.New("a write has nothing after the ? of its URL: put it in the body")
 	}
 	var own bool
 	var err error
-	switch what {
-	case comment:
+	switch {
+	case g.Own: // all that is in its repos is its owner's, and so its own
+	case what == comment:
 		if own, err = g.ownPull(r.Context(), repo, id); err == nil && !own {
 			return errors.New("this sandbox comments only on the pull requests that its own account opened")
 		}
-	case edit, remove:
+	case what == edit, what == remove:
 		if own, err = g.ownComment(r.Context(), repo, id); err == nil && !own {
 			return errors.New("this sandbox edits and deletes only the comments of its own account")
 		}
@@ -176,10 +197,10 @@ func text(v jsontext.Value) string {
 }
 
 func (g *rules) judgeAPI(r *http.Request, body []byte) (string, error) {
-	what, _, _ := writeOf(r)
+	what, repo, _ := writeOf(r)
 	switch what {
 	case graph:
-		return g.judgeGraph(body)
+		return g.judgeGraph(r, body)
 	case pull:
 		all, err := fields(body, "title", "head", "base", "body", "draft", "maintainer_can_modify")
 		if err != nil {
@@ -187,6 +208,27 @@ func (g *rules) judgeAPI(r *http.Request, body []byte) (string, error) {
 		}
 		if !g.ownHead(text(all["head"])) {
 			return "", g.errHead()
+		}
+		if g.Own && string(all["draft"]) != "true" {
+			return "", errDraft
+		}
+		if g.Own {
+			if !ownBase(text(all["base"])) {
+				return "", errBase
+			}
+			g.aimPull(r, repo, text(all["head"]), text(all["base"]))
+		}
+	case issue:
+		if _, err := fields(body, "title", "body"); err != nil {
+			return "", err
+		}
+	case change:
+		all, err := fields(body, "title", "body", "state", "state_reason")
+		if err != nil {
+			return "", err
+		}
+		if len(all["state"])+len(all["state_reason"]) > 0 {
+			return aState, nil
 		}
 	case comment, edit:
 		if _, err := fields(body, "body"); err != nil {
@@ -197,16 +239,32 @@ func (g *rules) judgeAPI(r *http.Request, body []byte) (string, error) {
 			return "", errors.New("a deletion has no body")
 		}
 	default:
-		return "", errWrite
+		return "", g.errWrite()
 	}
 	return "", nil
 }
 
 func (g *rules) lastAPI(r *http.Request, asks string) error {
-	if what, _, _ := writeOf(r); what == graph && strings.HasPrefix(asks, string(ast.Query)) {
+	what, repo, id := writeOf(r)
+	if what == graph && strings.HasPrefix(asks, string(ast.Query)) {
 		return nil
 	}
-	return g.stillNow(r.Context())
+	opens := g.Own && (what == pull || what == graph) // the only mutation that passes opens a pull request
+	if opens {
+		if err := g.waitAlone(r.Context()); err != nil {
+			return err
+		}
+	}
+	if err := g.stillNow(r.Context()); err != nil {
+		return err
+	}
+	switch {
+	case what == change:
+		return g.editable(r.Context(), repo, id, asks)
+	case opens:
+		return g.lastOwnPull(r.Context())
+	}
+	return nil
 }
 
 const maxHeld = 8 << 20 // bytes of an answer that is read whole
@@ -356,6 +414,11 @@ func refusalAPI(_ *http.Request, _ []byte, why string) (int, string, []byte) {
 	return http.StatusForbidden, "application/json; charset=utf-8", b
 }
 
+var errDraft = errors.New("this sandbox opens pull requests as drafts only (draft: true, gh pr create --draft): marking one ready is mine")
+
 func (g *rules) errHead() error {
+	if g.Own {
+		return fmt.Errorf("a pull request comes from a branch of this sandbox: its head is %s<branch>", g.Branches)
+	}
 	return fmt.Errorf("a pull request comes from a branch of this sandbox: its head is %s:%s<branch>", g.Bot, g.Branches)
 }

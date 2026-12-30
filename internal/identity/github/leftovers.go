@@ -1,6 +1,7 @@
 package github
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -78,6 +79,22 @@ func (a *account) forks(ctx context.Context, i *Identity) (names, missing []stri
 			return nil, nil, errors.New("this token is not the bot's")
 		}
 	}
+	if i.Own { // only the repos of the config, among all those of its owner
+		for _, r := range i.Forks {
+			var one repo
+			_, err := a.read(ctx, "/repos/"+r.Name, &one)
+			var status *statusError
+			switch {
+			case err == nil && one.ID == r.ID && strings.EqualFold(one.Name, r.Name):
+				names = append(names, one.Name)
+			case err == nil, errors.As(err, &status) && (status.status == http.StatusNotFound || status.status == http.StatusMovedPermanently):
+				missing = append(missing, r.Name)
+			default:
+				return nil, nil, err
+			}
+		}
+		return names, missing, nil
+	}
 	all, err := a.all(ctx, from)
 	if err != nil {
 		return nil, nil, err
@@ -119,6 +136,10 @@ func (i *Identity) Pushed(ctx context.Context, client *http.Client, token, branc
 			unseen = errors.Join(unseen, fmt.Errorf("%s is private: without a token that works, nobody can look at it from here", fork))
 			continue
 		}
+		if i.Own {
+			unseen = errors.Join(unseen, fmt.Errorf("%s is not there any more, or this token does not see it", fork))
+			continue
+		}
 		unseen = errors.Join(unseen, fmt.Errorf("%s is no more among the bot's repos", fork))
 	}
 	own := &rules{Access: Access{Branches: branches}}
@@ -157,7 +178,11 @@ func (i *Identity) Delete(ctx context.Context, client *http.Client, token string
 	if _, err := a.read(ctx, "/repos/"+b.Fork, &whole); err != nil {
 		return err
 	}
-	if whole.Parent == nil || !repoName.MatchString(whole.Parent.Name) {
+	if i.Own {
+		if err := a.closeAll(ctx, i.Bot, b.Fork, b, say); err != nil {
+			return err
+		}
+	} else if whole.Parent == nil || !repoName.MatchString(whole.Parent.Name) {
 		say(b.String() + ": GitHub does not say what it is a fork of, so its pull requests are not looked for")
 	} else if err := a.closeAll(ctx, i.Bot, whole.Parent.Name, b, say); err != nil {
 		return err
@@ -219,9 +244,9 @@ func (a *account) write(ctx context.Context, method, path, body string, want int
 		return err
 	}
 	defer answer.Body.Close() //nolint:errcheck // only read
-	_, _ = io.Copy(io.Discard, io.LimitReader(answer.Body, 4<<20))
+	said, _ := io.ReadAll(io.LimitReader(answer.Body, 4<<20))
 	if answer.StatusCode != want {
-		return &statusError{path, answer.StatusCode}
+		return &statusError{path, answer.StatusCode, bytes.Contains(said, []byte(noRight))}
 	}
 	return nil
 }

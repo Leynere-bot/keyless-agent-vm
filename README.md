@@ -81,7 +81,7 @@ macOS 14 on Apple silicon and Linux with KVM should do: Docker Sandboxes runs th
 | `destroy <name>` | Ends the logins, then deletes it |
 | `list`, `check <file>` | What exists, and whether a config is right |
 
-A sandbox can [work on a private repo](docs/private-repos.md) too.
+A sandbox can [work on a private repo](docs/private-repos.md) too, or on [one of your personal account](docs/own-account.md), with weaker protection.
 
 ## Why another tool
 

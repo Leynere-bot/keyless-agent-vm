@@ -184,6 +184,43 @@ func TestPrivateSandbox(t *testing.T) {
 	}
 }
 
+// With its owner's own account, a sandbox works on private repos, and all that is true of those holds.
+func TestOwnSandbox(t *testing.T) {
+	plain := regexp.MustCompile(`(?m)^ *#.*\n`).ReplaceAllString(example(t, "dev.yaml"), "")
+	doc := change(t, plain, "account: bot", "account: own")
+	if _, err := ParseSandbox(strings.NewReader(doc), "dev"); err == nil || !strings.Contains(err.Error(), "private repos only") {
+		t.Errorf("public repos: %v", err)
+	}
+	doc = change(t, doc, "    repos: []\n", "    repos: []\n    private: true\n")
+	if _, err := ParseSandbox(strings.NewReader(doc), "dev"); err == nil || !strings.Contains(err.Error(), "network.read is needed") {
+		t.Errorf("an open network: %v", err)
+	}
+	s, err := ParseSandbox(strings.NewReader(change(t, doc, "  write: []\n", "  write: []\n  read: []\n")), "dev")
+	if err != nil || !s.Identities.GitHub.Own() {
+		t.Errorf("%v", err)
+	}
+	doc = change(t, doc, "  write: []\n", "  write: []\n  read: []\n")
+	for bases, says := range map[string]string{
+		"OWNER/REPO: [main, a/dev]": "", "owner/repo: [dev]": "", "OWNER/ELSE: [main]": "not one of the upstreams", "OWNER/REPO: [main]\n      owner/repo: [dev]": "there twice",
+		"OWNER/REPO: [bot/dev-1/x]": "never one of a sandbox", "OWNER/REPO: [heads/Bot/x]": "never one of a sandbox", "OWNER/REPO: [refs/heads/main]": "by its name alone",
+		"OWNER/REPO: []": "OWNER", "OWNER/REPO: main": "OWNER", "OWNER/REPO: [main, main]": "OWNER", "OWNER/REPO: [a b]": "OWNER", "{}": "bases",
+	} {
+		s, err := ParseSandbox(strings.NewReader(change(t, doc, "    private: true\n", "    private: true\n    bases:\n      "+bases+"\n")), "dev")
+		if (err == nil) != (says == "") || err != nil && !strings.Contains(err.Error(), says) {
+			t.Errorf("%s: %v", bases, err)
+		}
+		if err == nil && len(s.Identities.GitHub.Bases) != 1 {
+			t.Errorf("%s: %v", bases, s.Identities.GitHub.Bases)
+		}
+	}
+	if _, err := ParseSandbox(strings.NewReader(change(t, plain, "    repos: []\n", "    repos: []\n    bases: { OWNER/REPO: [main] }\n")), "dev"); err == nil || !strings.Contains(err.Error(), "account: own") {
+		t.Errorf("the bot: %v", err)
+	}
+	if _, err := ParseSandbox(strings.NewReader(change(t, plain, "account: bot", "account: me")), "dev"); err == nil {
+		t.Error("an account that is not known")
+	}
+}
+
 func TestSandboxAccepted(t *testing.T) {
 	doc := example(t, "dev.yaml")
 	for name, c := range map[string]struct{ from, to string }{
