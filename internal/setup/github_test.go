@@ -216,6 +216,9 @@ func TestGitHub(t *testing.T) {
 			t.Errorf("%d: %q", i, l.said[i])
 		}
 	}
+	if ask, why := strings.Index(l.said[1], l.file), strings.Index(l.said[1], "is not one for it"); ask < 0 || why < ask {
+		t.Errorf("why a token is refused is above the text that asks for one, where it was not seen: %q", l.said[1])
+	}
 	if strings.Contains(l.said[0], "Revoke") || !strings.Contains(l.said[0], l.file) || !strings.Contains(l.said[1], "Revoke it") || !strings.Contains(l.said[3], "1 more of this sandbox still work") {
 		t.Errorf("%q", l.said)
 	}

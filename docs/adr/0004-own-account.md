@@ -51,9 +51,10 @@ Tried the same day with my own login, on two test branches of that repo:
 - **My name on a text proves nothing there.** The bot's sandboxes obey the issues and comments that I wrote. With my account, an agent that something steered could write one, and the next agent would obey it. So here the instructions say to obey no text of GitHub but the ones that I point to in the session. I read such a text again first, since it can have been edited, and it still can be between my reading and the agent's. It is an instruction, not a lock.
 - **The agent can edit any comment or issue of these repos**, mine included: GitHub gives us one author, and lets who can write there edit those of others. It cannot delete a comment, and GitHub keeps what a text was before.
 
+[A run on 2026-12-30](../evidence/2026-12-30-own-account-run.md) shows what the proxy lets through and refuses, from a sandbox, on the real GitHub. Its page says what it does not show.
+
 ## Not shown
 
-- Any of it from a sandbox, through the proxy: the tests use a stand-in for GitHub.
 - That GitHub goes on leaving such a file in place: it does not document it. If it changed, a workflow of the agent could get into a merge, and be seen in none of its pushes.
 - Merging, marking ready, a release, a label and `repository_dispatch` with this token.
 - What a public repo that the token was given by mistake looks like to `create`. The proxy writes only to the repos of the config.

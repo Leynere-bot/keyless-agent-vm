@@ -283,7 +283,7 @@ Estimates of 2026-12-19 from what runs inside. Measured in F1 on a 2 GB sandbox:
 
 | Profile | vCPU | RAM | Disk |
 |---|---|---|---|
-| Agent only (chat, web, git, small repos) | 2 | 2–3 GB | 21 GB. An estimate, not tried at work: 11 GB with `system: 10G` |
+| Agent only (chat, web, git, small repos) | 2 | 2–3 GB | 21 GB, or 11 GB with `system: 10G`: tried on a short run only |
 | With Docker work (k3d, kind, Molecule) | 2–4 | 6 GB | 30–40 GB |
 
 - **RAM**: Ubuntu and Docker idle, about 0.5 GB; Claude Code, a few hundred MB per session, and remote control runs several; a k3d or kind cluster, 0.5 to 1 GB; builds spike higher.
@@ -378,7 +378,7 @@ Decided on 2026-12-26 (D16), built in M9. [Tried on 2026-12-27](adr/0003-github-
 
 #### My own account
 
-Decided on 2026-12-29 (D17), as [ADR 0004](adr/0004-own-account.md) says, with [its guide](own-account.md). It differs from the bot in this:
+Decided on 2026-12-29 (D17), as [ADR 0004](adr/0004-own-account.md) says, with [its guide](own-account.md), and [tried on a real repo](evidence/2026-12-30-own-account-run.md) on 2026-12-30. It differs from the bot in this:
 - **No fork**: the agent's branches are in the repo itself, under `bot/<name>-<id>/`. `rebuild --purge` looks only at the repos of the config, never at the others of my account.
 - **The token is fine-grained**, on named private repos: `create` and each `start` try the rights that it must not have. While the sandbox runs, the proxy looks again at the repos, before each write.
 - **Each push is held to GitHub's answer**: an open pull request from the branch that is not a draft refuses it, and so does a last commit whose `.github/` is not, at that moment, the one of the branch that the pull request goes into. No answer refuses it too.
