@@ -23,6 +23,7 @@ Pages:
 - [2026-12-28, the first release](2026-12-28-first-release-run.md): built from its tag, checked, installed, and what GitHub refuses the bot here
 - [2026-12-28, the acceptance](2026-12-28-acceptance-run.md): that release at work, on this project and on the scratch repo, and what is refused
 - [2026-12-29, the install guide](2026-12-29-install-guide-run.md): from a new Windows account to a pull request by the bot, what failed in the guide, and a push that takes my approval away
+- [2026-12-30, my own account](2026-12-30-own-account-run.md): a private repo worked on with my account, what is refused there, and a pull request that no longer changes once it is ready
 
 The runs made before this folder are told in their pull requests (#16, #21). The trials F1 to F3 stay in their ADRs.
 

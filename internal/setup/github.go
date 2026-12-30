@@ -113,7 +113,10 @@ func (s *Setup) GitHub(ctx context.Context, vm string, c *config.Sandbox) error 
 				next = time.Now().Add(again)
 				text = fmt.Sprintf("It is tried again every %v, or as soon as another token is in %s. If the config is what is wrong, stop this command.", again, from.path)
 			}
-			if text = t.why + text; start || given || text != told {
+			if t.why != "" { // last: above the long text, it was not seen (docs/evidence/2026-12-30-own-account-run.md)
+				text += "\n\n" + strings.TrimSpace(t.why)
+			}
+			if start || given || text != told {
 				s.Say(text)
 				told = text
 			}

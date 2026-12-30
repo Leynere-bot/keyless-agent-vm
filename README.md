@@ -62,7 +62,7 @@ The [threat model](THREAT_MODEL.md) has the whole list, with the state of each c
 
 - **Windows 11**, Home included, on a 64-bit Intel or AMD processor with virtualization turned on. Not inside another VM.
 - **Memory**: 8 GB for one sandbox with an agent alone, 16 GB if it runs Docker work such as k3d. One with 2 GB took about 740 MB of the host's memory idle, and 1.1 GB with Claude Code waiting.
-- **Disk**: an SSD with room for the size you give each sandbox, and for `sbx`'s image: 21 GB for an agent alone, 30 to 40 GB with Docker work. `system: 10G` in its config should bring the first down to 11 GB, but was not tried at work yet. It is used as the sandbox fills up: 340 MB with Claude Code installed.
+- **Disk**: an SSD with room for the size you give each sandbox, and for `sbx`'s image: 21 GB for an agent alone, 30 to 40 GB with Docker work. `system: 10G` in its config brings the first down to 11 GB, enough for [a short run](docs/evidence/2026-12-30-own-account-run.md); longer work was not tried in it. It is used as the sandbox fills up: 340 MB with Claude Code installed.
 - **Administrator rights once**, to turn on the hypervisor, install, and make a Windows account for the CLI.
 - **Accounts**: a paid Claude plan, which remote control asks for, and a free Docker account. For GitHub, a free account for the bot.
 

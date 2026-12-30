@@ -15,6 +15,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/Leynere/keyless-agent-vm/internal/gitpush"
@@ -808,4 +809,30 @@ func TestOwnOneAtATime(t *testing.T) {
 	if _, _, err := open(soon()); !errors.Is(err, context.DeadlineExceeded) {
 		t.Errorf("a push that its sender left is over at once: %v", err)
 	}
+}
+
+// A request that its sender left keeps its turn for a while, then gives it back.
+func TestOwnLeft(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) { // with a clock of its own
+		g := &rules{writes: make(chan struct{}, 1), leftFor: leftFor}
+		with := func(limit time.Duration) (context.Context, context.CancelFunc) {
+			return context.WithTimeout(context.WithValue(t.Context(), aimKey{}, &aim{}), limit)
+		}
+		ctx, leave := with(time.Hour)
+		if err := g.waitAlone(ctx); err != nil {
+			t.Fatal(err)
+		}
+		leave()
+		g.ended(httptest.NewRequestWithContext(ctx, "POST", "/", nil))
+		soon, end := with(leftFor - time.Second)
+		defer end()
+		if err := g.waitAlone(soon); !errors.Is(err, context.DeadlineExceeded) {
+			t.Errorf("its turn is free too soon: %v", err)
+		}
+		later, end := with(2 * time.Second)
+		defer end()
+		if err := g.waitAlone(later); err != nil {
+			t.Errorf("its turn never comes back: %v", err)
+		}
+	})
 }
